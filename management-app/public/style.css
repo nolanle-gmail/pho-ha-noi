@@ -188,6 +188,14 @@ tr.sf-seated > td:first-child { border-left: 3px solid var(--brand, #16a34a); }
 .sched-date { font-weight: 700; color: var(--ink); font-size: .85rem; }
 .sched-name { width: 12rem; text-align: left !important; background: #fff; }
 td.sched-name { font-size: .86rem; }
+/* Freeze the schedule controls + day-header row while the staff list scrolls. Offsets are set
+   by fitSchedSticky() in app.js (the app's own sticky .topbar stays above these). The schedule
+   table gets a non-scrolling wrapper (.sched-wrap) so the sticky <thead> pins to the page, not
+   to an overflow box. */
+.sched-sticky-top { position: sticky; top: var(--sched-chrome-top, 0px); z-index: 12; background: var(--bg, #f7f3ec); padding-top: .35rem; }
+.table-wrap.sched-wrap { overflow: visible; }
+.sched-table thead th { position: sticky; top: var(--sched-head-top, 0px); z-index: 8; background: var(--surface, #fff); }
+.sched-table thead th.sched-name { z-index: 9; }
 .sched-name-total { margin-top: .2rem; font-size: .78rem; font-weight: 700; color: var(--gold-strong, #b45309); }
 .sched-name-total.over { color: var(--out, #b91c1c); }
 .sched-leave-inc { display: block; margin-top: .05rem; font-size: .68rem; font-weight: 500; color: var(--info, #1d4ed8); }

@@ -3833,6 +3833,7 @@ async function renderLocSchedule() {
   }).join('');
 
   $('locBody').innerHTML = `
+    <div class="sched-sticky-top">
     <div class="row-between sched-head">
       <div class="week-nav">
         ${schedPeriodSelect(period)}
@@ -3858,8 +3859,9 @@ async function renderLocSchedule() {
       ${anyFilter ? '<button class="btn sm ghost" id="fClear" title="Clear all filters">Clear</button>' : ''}
       <span class="sched-filter-total" title="Totals for the staff shown — hours and pay include paid leave (Paid Sick Leave + PTO); Unpaid Time Off is not counted">Showing <strong id="schShownCount">${shownStaff.length}</strong> of ${data.staff.length} · <strong>${totH.toFixed(2)} hrs</strong>${totLeave > 0 ? ` <span class="sched-leave-inc">(${totLeave.toFixed(2)} paid leave)</span>` : ''} · <strong>$${totPay.toFixed(2)}</strong></span>
     </div>
+    </div>
     ${timeOffPanel}
-    <div class="table-wrap"><table class="sched-table"><thead><tr>
+    <div class="table-wrap sched-wrap"><table class="sched-table"><thead><tr>
       <th class="sched-name">Staff</th>
       ${viewDays.map((d) => `<th class="${d === (data.today || todayIso()) ? 'is-today' : ''}">${WD[(new Date(d + 'T00:00:00').getDay() + 6) % 7]}<div class="sched-date">${fmtDay(d)}</div></th>`).join('')}
     </tr></thead><tbody>
@@ -3943,7 +3945,27 @@ async function renderLocSchedule() {
       if (st) copyDayModal(st, data.location, days, dayMode ? S.schedDay : null);
     });
   }
+  // Freeze the schedule controls (week nav + filters) and the day-header row so the manager
+  // can scroll the staff list and still see the week, the filters, and which column is which
+  // day. The app's own .topbar stays pinned at the very top, so these stick just beneath it;
+  // offsets are measured because the filter bar wraps at narrow widths (and on resize).
+  fitSchedSticky();
 }
+
+// Pin the schedule's controls + day-header row while the staff list scrolls (see
+// renderLocSchedule). Measures the app topbar + the sticky controls so the sticky offsets
+// land exactly beneath them; set as CSS vars the stylesheet consumes.
+function fitSchedSticky() {
+  const host = document.getElementById('locBody'); if (!host) return;
+  const top = host.querySelector('.sched-sticky-top'); if (!top) return;
+  const bar = document.querySelector('.topbar');
+  const tbH = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+  const stH = Math.round(top.getBoundingClientRect().height);
+  const root = document.documentElement;
+  root.style.setProperty('--sched-chrome-top', tbH + 'px');
+  root.style.setProperty('--sched-head-top', (tbH + stH) + 'px');
+}
+window.addEventListener('resize', () => { try { fitSchedSticky(); } catch { /* not on schedule */ } });
 
 // Month view — a calendar of the location's schedule: each day shows how many staff
 // are scheduled and the total hours (a light per-day roll-up from /schedule/month).
