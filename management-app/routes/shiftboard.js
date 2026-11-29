@@ -63,7 +63,7 @@ router.get('/board', (req, res) => {
     SELECT s.user_id, u.name, s.start_time, s.end_time
     FROM shifts s
     JOIN users u ON u.id = s.user_id
-    WHERE s.location_id=? AND s.shift_date=? AND s.kind='work'
+    WHERE s.location_id=? AND s.shift_date=? AND s.kind='work' AND s.published=1
     ORDER BY u.name, s.start_time`).all(loc.id, date);
 
   // TODAY's time entries here only — the board always shows current-day information, so a stale
@@ -76,7 +76,7 @@ router.get('/board', (req, res) => {
 
   // Scheduled break times for a user today (manager-set breaks that trigger reminders).
   const schedBreaksStmt = db.prepare(`SELECT sb.start_time FROM shift_breaks sb
-    JOIN shifts s ON s.id=sb.shift_id AND s.kind='work'
+    JOIN shifts s ON s.id=sb.shift_id AND s.kind='work' AND s.published=1
     WHERE s.user_id=? AND s.location_id=? AND s.shift_date=? AND sb.start_time IS NOT NULL AND sb.start_time<>''`);
   // All break punches for a time entry.
   const breaksStmt = db.prepare(`SELECT break_out_at, break_in_at, minutes, over_limit_min FROM time_entry_breaks WHERE time_entry_id=? ORDER BY id`);

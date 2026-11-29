@@ -87,7 +87,7 @@ router.get('/my-today', (req, res) => {
   // Today's scheduled work shift(s), any location.
   const shifts = db.prepare(`SELECT s.start_time, s.end_time, l.name AS loc_name
       FROM shifts s JOIN locations l ON l.id=s.location_id
-      WHERE s.user_id=? AND s.shift_date=? AND s.kind='work' AND s.start_time IS NOT NULL AND s.end_time IS NOT NULL
+      WHERE s.user_id=? AND s.shift_date=? AND s.kind='work' AND s.published=1 AND s.start_time IS NOT NULL AND s.end_time IS NOT NULL
       ORDER BY s.start_time`).all(u.id, today);
   const tzFor = (e) => (e && e.tz) ? e.tz : homeTz;
   let state;
@@ -296,7 +296,7 @@ function clockContext(slug, code) {
   const staff = db.prepare(`SELECT id, name, role, location_id FROM users WHERE employee_code=? AND is_active=1`).get(c);
   if (!staff) return { loc, err: 'notfound' };
   const tz = loc.timezone || DEFAULT_TZ, date = localDate(tz);
-  const rows = db.prepare(`SELECT location_id, start_time, end_time FROM shifts WHERE user_id=? AND shift_date=? AND kind='work'`).all(staff.id, date);
+  const rows = db.prepare(`SELECT location_id, start_time, end_time FROM shifts WHERE user_id=? AND shift_date=? AND kind='work' AND published=1`).all(staff.id, date);
   const here = rows.filter(r => String(r.location_id) === String(loc.id));
   const elsewhere = rows.filter(r => String(r.location_id) !== String(loc.id));
   const open = db.prepare(`SELECT * FROM time_entries WHERE user_id=? AND location_id=? AND work_date=? AND clock_out IS NULL ORDER BY id DESC LIMIT 1`).get(staff.id, loc.id, date);
@@ -515,7 +515,7 @@ router.post('/kiosk/:slug/punch', kioskThrottle, (req, res) => {
 function shiftBlockForPunch(userId, locationId, workDate, clockInMin) {
   const blocks = db.prepare(
     `SELECT start_time s, end_time e FROM shifts
-       WHERE user_id=? AND location_id=? AND shift_date=? AND kind='work'
+       WHERE user_id=? AND location_id=? AND shift_date=? AND kind='work' AND published=1
          AND start_time IS NOT NULL AND end_time IS NOT NULL`
   ).all(userId, locationId, workDate)
     .map(b => ({ sRaw: b.s, eRaw: b.e, sMin: hhmmToMin(b.s), eMin: hhmmToMin(b.e) }))
@@ -625,7 +625,7 @@ function sweepBreakReminders() {
   try {
     const rows = db.prepare(`SELECT sb.id AS break_id, sb.start_time, s.user_id, s.location_id, s.shift_date, l.timezone, l.break_reminder_lead_min AS lead_min, u.phone AS user_phone
       FROM shift_breaks sb
-      JOIN shifts s ON s.id=sb.shift_id AND s.kind='work'
+      JOIN shifts s ON s.id=sb.shift_id AND s.kind='work' AND s.published=1
       JOIN users u ON u.id=s.user_id AND u.is_active=1
       JOIN locations l ON l.id=s.location_id
       WHERE sb.reminded_at IS NULL AND sb.start_time IS NOT NULL AND sb.start_time<>''`).all();
@@ -665,7 +665,7 @@ function sweepMissedBreaks() {
     const slots = db.prepare(`
       SELECT sb.id AS break_id, sb.start_time, s.user_id, s.location_id, s.shift_date, l.timezone
       FROM shift_breaks sb
-      JOIN shifts s ON s.id=sb.shift_id AND s.kind='work'
+      JOIN shifts s ON s.id=sb.shift_id AND s.kind='work' AND s.published=1
       JOIN users u ON u.id=s.user_id AND u.is_active=1
       JOIN locations l ON l.id=s.location_id
       WHERE sb.start_time IS NOT NULL AND sb.start_time<>'' AND s.shift_date >= date('now','-3 days')`).all();
@@ -726,7 +726,7 @@ function sweepNoShows() {
       FROM shifts s
       JOIN users u ON u.id=s.user_id AND u.is_active=1
       JOIN locations l ON l.id=s.location_id
-      WHERE s.kind='work' AND s.start_time IS NOT NULL AND s.start_time<>''
+      WHERE s.kind='work' AND s.published=1 AND s.start_time IS NOT NULL AND s.start_time<>''
         AND s.end_time IS NOT NULL AND s.end_time<>'' AND s.shift_date >= date('now','-2 days')`).all();
     for (const s of shifts) {
       const tz = s.timezone || DEFAULT_TZ;
@@ -799,7 +799,7 @@ const fmtDurMin = (m) => { m = Math.max(0, Math.round(m)); return m >= 60 ? `${M
 
 // Minutes a staff member is scheduled to work at a location on a date.
 function scheduledMinutes(userId, locId, date) {
-  return db.prepare(`SELECT start_time, end_time FROM shifts WHERE user_id=? AND location_id=? AND shift_date=? AND kind='work'`)
+  return db.prepare(`SELECT start_time, end_time FROM shifts WHERE user_id=? AND location_id=? AND shift_date=? AND kind='work' AND published=1`)
     .all(userId, locId, date).reduce((m, s) => m + spanMin(s.start_time, s.end_time), 0);
 }
 // Live worked minutes for an entry (uses now if still on the clock).

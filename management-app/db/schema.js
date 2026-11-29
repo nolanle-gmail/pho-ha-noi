@@ -1296,6 +1296,12 @@ function migrate() {
     `ALTER TABLE shifts ADD COLUMN kind TEXT NOT NULL DEFAULT 'work'`,
     `ALTER TABLE shifts ADD COLUMN all_day INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE shifts ADD COLUMN leave_hours REAL`,
+    // Draft vs published. A shift stays hidden from staff — My Schedule, the Staff app, the
+    // Shift Board and the clock kiosk's lateness check — until a manager hits Publish for that
+    // location-week. DEFAULT 1 so every existing shift (and any insert that doesn't name the
+    // column) is published, i.e. nothing is hidden on upgrade; the manager's own new and
+    // copied/auto-rolled shifts are inserted explicitly as 0 (draft) and flipped to 1 on Publish.
+    `ALTER TABLE shifts ADD COLUMN published INTEGER NOT NULL DEFAULT 1`,
     `ALTER TABLE locations ADD COLUMN room_outline TEXT`,
     `ALTER TABLE locations ADD COLUMN floor_aspect REAL`,
     `ALTER TABLE users ADD COLUMN employee_code TEXT`,

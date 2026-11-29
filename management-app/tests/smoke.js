@@ -422,6 +422,33 @@ const check = (name, ok, detail = '') => {
     const myWk = await j(await fetch(base + '/api/schedule/my-week', { headers: H(emp.token) }));
     check('employee sees own schedule (my-week)', Array.isArray(myWk.shifts) && !!myWk.week_start && myWk.days.length === 7, JSON.stringify(myWk).slice(0, 60));
 
+    // ── Draft / Publish workflow ─────────────────────────────────────────────
+    // A brand-new WORK shift is a DRAFT: the manager sees it (published=0) but staff don't,
+    // until the location-week is published. Use `emp` on a far, empty future week so nothing
+    // else that week interferes with the counts.
+    {
+      const far = new Date(wk.days[0] + 'T00:00:00'); far.setDate(far.getDate() + 56);  // +8 weeks, still a Saturday
+      const farWk = far.toISOString().slice(0, 10);
+      const dRes = await j(await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(mgr.token),
+        body: JSON.stringify({ user_id: emp.user.id, location_id: loc1, shift_date: farWk, start_time: '09:00', end_time: '17:00' }) }));
+      check('draft: new shift created', !!dRes.id, JSON.stringify(dRes).slice(0, 60));
+      const mw1 = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}&week=${farWk}`, { headers: H(mgr.token) }));
+      const dShift = (mw1.staff.find(s => s.id === emp.user.id) || { shifts: [] }).shifts.find(s => s.id === dRes.id);
+      check('draft: manager sees it as unpublished (published=0)', !!dShift && dShift.published === 0, JSON.stringify(dShift && { p: dShift.published }));
+      check('draft: manager week reports unpublished_count=1', mw1.unpublished_count === 1, 'count=' + mw1.unpublished_count);
+      const emBefore = await j(await fetch(base + `/api/schedule/my-week?week=${farWk}`, { headers: H(emp.token) }));
+      check('draft: staff do NOT see the unpublished shift', !(emBefore.shifts || []).some(s => s.id === dRes.id), 'n=' + (emBefore.shifts || []).length);
+      const forbid = await fetch(base + '/api/schedule/publish', { method: 'POST', headers: H(emp.token), body: JSON.stringify({ location_id: loc1, week: farWk }) });
+      check('publish: a non-manager is blocked (403)', forbid.status === 403, 'status=' + forbid.status);
+      const pub = await j(await fetch(base + '/api/schedule/publish', { method: 'POST', headers: H(mgr.token), body: JSON.stringify({ location_id: loc1, week: farWk }) }));
+      check('publish: manager publishes the week', pub.success === true && pub.published === 1 && pub.staff === 1, JSON.stringify(pub));
+      const emAfter = await j(await fetch(base + `/api/schedule/my-week?week=${farWk}`, { headers: H(emp.token) }));
+      check('publish: staff now see the shift', (emAfter.shifts || []).some(s => s.id === dRes.id), 'n=' + (emAfter.shifts || []).length);
+      const mw2 = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}&week=${farWk}`, { headers: H(mgr.token) }));
+      check('publish: unpublished_count clears to 0', mw2.unpublished_count === 0, 'count=' + mw2.unpublished_count);
+      await fetch(base + `/api/schedule/shifts/${dRes.id}`, { method: 'DELETE', headers: H(mgr.token) });
+    }
+
     // ── Copy a day to other days (same person, same week) ───────────────────
     // schedStaff has a work shift on days[1] (08:00–17:00, 1 job + a lunch break);
     // days[0], [3], [4] are empty. Copy day[1] → day[3] & day[4].
@@ -688,6 +715,8 @@ const check = (name, ok, detail = '') => {
       await fetch(base + `/api/schedule/shifts/${os.id}`, { method: 'DELETE', headers: H(token) });
     }
     await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(mgr.token), body: JSON.stringify({ user_id: emp.user.id, location_id: loc1, shift_date: today, start_time: '09:00', end_time: '17:00' }) });
+    // Publish the week — a NEW shift is a draft, and the clock (like My Schedule) ignores drafts.
+    await fetch(base + '/api/schedule/publish', { method: 'POST', headers: H(mgr.token), body: JSON.stringify({ location_id: loc1, week: today }) });
     const punch = (body, tok = mgr.token) => fetch(base + '/api/timeclock/punch', { method: 'POST', headers: H(tok), body: JSON.stringify(body) });
     r = await punch({ location_id: loc1, employee_code: 'PHN-0014', password: 'Employee123!', action: 'in' });
     const inRes = await j(r);

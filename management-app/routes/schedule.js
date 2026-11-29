@@ -41,7 +41,7 @@ router.get('/mine',
     const { start, end } = schedPeriod(kind, req.query.anchor);
     const rows = db.prepare(`SELECT s.id, s.shift_date, s.start_time, s.end_time, s.kind, s.all_day, s.leave_hours, l.name AS location_name
       FROM shifts s JOIN locations l ON l.id = s.location_id
-      WHERE s.user_id=? AND s.shift_date BETWEEN ? AND ? ORDER BY s.shift_date, s.start_time IS NULL, s.start_time`).all(user.id, start, end);
+      WHERE s.user_id=? AND s.shift_date BETWEEN ? AND ? AND s.published=1 ORDER BY s.shift_date, s.start_time IS NULL, s.start_time`).all(user.id, start, end);
     const jobsBy = db.prepare(`SELECT j.name, j.code, j.department FROM shift_jobs sj JOIN jobs j ON j.id = sj.job_id WHERE sj.shift_id=? ORDER BY j.name`);
     const breaksBy = db.prepare(`SELECT start_time, end_time FROM shift_breaks WHERE shift_id=? ORDER BY start_time`);
     const shifts = rows.map(s => ({ ...s, jobs: jobsBy.all(s.id), breaks: breaksBy.all(s.id) }));
@@ -80,7 +80,7 @@ router.get('/location',
     const { start, end } = schedPeriod(kind, req.query.anchor);
     const rows = db.prepare(`SELECT s.id, s.user_id, u.name AS user_name, u.role AS user_role, s.shift_date, s.start_time, s.end_time, s.kind, s.all_day, s.leave_hours, s.created_at, s.updated_at
       FROM shifts s JOIN users u ON u.id = s.user_id
-      WHERE s.location_id=? AND s.shift_date BETWEEN ? AND ? ORDER BY s.shift_date, s.start_time IS NULL, s.start_time, u.name`).all(locId, start, end);
+      WHERE s.location_id=? AND s.shift_date BETWEEN ? AND ? AND s.published=1 ORDER BY s.shift_date, s.start_time IS NULL, s.start_time, u.name`).all(locId, start, end);
     const jobsBy = db.prepare(`SELECT j.name FROM shift_jobs sj JOIN jobs j ON j.id = sj.job_id WHERE sj.shift_id=? ORDER BY j.name`);
     const breaksBy = db.prepare(`SELECT start_time, end_time FROM shift_breaks WHERE shift_id=? ORDER BY start_time`);
     // Read/unread per person for this period: has each staffer opened their own
@@ -634,14 +634,14 @@ function locationStaff(locId) {
     ORDER BY u.name
   `).all(...roles, locId, locId);
 }
-function shiftsForUsers(userIds, weekStartIso) {
+function shiftsForUsers(userIds, weekStartIso, { publishedOnly = false } = {}) {
   if (!userIds.length) return {};
   const end = addDays(weekStartIso, 6);
   const ph = userIds.map(() => '?').join(',');
   const rows = db.prepare(`
     SELECT s.*, l.name AS location_name
     FROM shifts s JOIN locations l ON l.id = s.location_id
-    WHERE s.user_id IN (${ph}) AND s.shift_date BETWEEN ? AND ?
+    WHERE s.user_id IN (${ph}) AND s.shift_date BETWEEN ? AND ?${publishedOnly ? ' AND s.published=1' : ''}
     ORDER BY s.shift_date, s.start_time
   `).all(...userIds, weekStartIso, end);
   const jobsBy = db.prepare(`SELECT sj.shift_id, j.id, j.code, j.name, j.complexity, j.department, j.description, j.est_minutes
@@ -679,12 +679,16 @@ router.get('/week', requireRole(ROLES.MANAGE), (req, res) => {
     const ph = staff.map(() => '?').join(',');
     for (const r of db.prepare(`SELECT user_id, seen_at FROM schedule_views WHERE week_start=? AND user_id IN (${ph})`).all(ws, ...staff.map(s => s.id))) seenBy[r.user_id] = r.seen_at;
   }
+  // How many of this location-week's shifts are still drafts (unpublished) — drives the
+  // "N unpublished shifts · Publish" banner on the manager grid.
+  const unpublished = db.prepare(`SELECT COUNT(*) c FROM shifts WHERE location_id=? AND shift_date BETWEEN ? AND ? AND published=0`).get(locId, ws, addDays(ws, 6)).c;
   res.json({
     location: loc,
     week_start: ws,
     days,
     today: localDate(loc.timezone || DEFAULT_TZ), // location-local "today" for the grid highlight
     timezone: loc.timezone || DEFAULT_TZ,
+    unpublished_count: unpublished,
     staff: staff.map(s => {
       const shifts = byUser[s.id] || [];
       const lastChange = shifts.reduce((mx, x) => { const ts = x.updated_at || x.created_at; return ts && ts > mx ? ts : mx; }, '');
@@ -692,6 +696,29 @@ router.get('/week', requireRole(ROLES.MANAGE), (req, res) => {
       return { ...s, shifts, seen_at, has_schedule: shifts.length > 0, schedule_seen: !!seen_at && (!lastChange || seen_at >= lastChange) };
     }),
   });
+});
+
+// Publish a location-week — flip ALL its draft shifts to live so staff finally see them in
+// My Schedule / the Staff app / the Shift Board. Bumps updated_at so each affected staffer's
+// read/unread eye shows "new", and sends each one a single in-app notice (no SMS — owner's
+// choice). Idempotent: nothing to do when the week has no drafts.
+router.post('/publish', requireRole(ROLES.MANAGE), (req, res) => {
+  const locId = parseInt(req.body.location_id, 10);
+  if (!locId) return res.status(400).json({ error: 'location_id is required.' });
+  if (!ownsLocation(req, locId)) return res.status(403).json({ error: 'Not your location.' });
+  const ws = weekStart(req.body.week);
+  const we = addDays(ws, 6);
+  const drafts = db.prepare(`SELECT id, user_id FROM shifts WHERE location_id=? AND shift_date BETWEEN ? AND ? AND published=0`).all(locId, ws, we);
+  if (!drafts.length) return res.json({ success: true, published: 0, staff: 0 });
+  db.prepare(`UPDATE shifts SET published=1, updated_at=datetime('now') WHERE location_id=? AND shift_date BETWEEN ? AND ? AND published=0`).run(locId, ws, we);
+  const loc = db.prepare(`SELECT name FROM locations WHERE id=?`).get(locId) || {};
+  const locName = String(loc.name || '').replace(/^Ph[oở]\s*H[aà]\s*N[oộ]i\s*[—–-]\s*/i, '').trim() || loc.name || 'your location';
+  const wl = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const label = `${wl(ws)}–${wl(we)}`;
+  const users = [...new Set(drafts.map(d => d.user_id))];
+  for (const uid of users) { try { notify(req.user.id, uid, 'Schedule posted', `Your schedule for ${label} at ${locName} is now posted — check My Schedule.`); } catch { /* best-effort */ } }
+  auditLog(req, 'schedule_publish', 'location', locId, { week: ws, shifts: drafts.length, staff: users.length });
+  res.json({ success: true, published: drafts.length, staff: users.length });
 });
 
 // Month view — a per-day roll-up for the calendar (how many staff are scheduled
@@ -742,7 +769,7 @@ router.get('/month', requireRole(ROLES.MANAGE), (req, res) => {
 // Any signed-in staff member can see their own week (all locations they work).
 router.get('/my-week', (req, res) => {
   const ws = weekStart(req.query.week);
-  const byUser = shiftsForUsers([req.user.id], ws);
+  const byUser = shiftsForUsers([req.user.id], ws, { publishedOnly: true });   // staff never see unpublished drafts
   const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
   markScheduleSeen(req.user.id, ws, ws);   // the staff opened their own schedule
   res.json({ week_start: ws, days, shifts: byUser[req.user.id] || [] });
@@ -879,8 +906,10 @@ router.post('/shifts', requireRole(ROLES.MANAGE), (req, res) => {
     const conflict = crossLocationConflict(p.userId, p.locId, req.body.shift_date, start, end);
     if (conflict) return res.status(409).json({ error: conflict });
   }
-  const r = db.prepare(`INSERT INTO shifts (user_id,location_id,shift_date,start_time,end_time,notes,created_by,kind,all_day,leave_hours) VALUES (?,?,?,?,?,?,?,?,?,?)`)
-    .run(p.userId, p.locId, req.body.shift_date, start, end, req.body.notes || null, req.user.id, p.kind, p.allDay, p.leaveHours);
+  // A new WORK shift starts as a DRAFT (published=0) — hidden from staff until the manager
+  // hits Publish for that week; leave is visible immediately (published=1).
+  const r = db.prepare(`INSERT INTO shifts (user_id,location_id,shift_date,start_time,end_time,notes,created_by,kind,all_day,leave_hours,published) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(p.userId, p.locId, req.body.shift_date, start, end, req.body.notes || null, req.user.id, p.kind, p.allDay, p.leaveHours, isLeave ? 1 : 0);
   setShiftJobs(Number(r.lastInsertRowid), p.jobIds);
   if (!isLeave) setShiftBreaks(Number(r.lastInsertRowid), p.userId, req.body.shift_date, req.body.breaks, start, end);
   auditLog(req, 'shift_create', 'shift', r.lastInsertRowid, { user_id: p.userId, location_id: p.locId, date: req.body.shift_date, kind: p.kind });
@@ -955,7 +984,7 @@ function copyWeek(locId, fromWeek, toWeek, { overwrite = false, createdBy = null
   const offset = Math.round((new Date(toWeek + 'T00:00:00') - new Date(fromWeek + 'T00:00:00')) / 86400000);
   const jobsBy = db.prepare(`SELECT job_id FROM shift_jobs WHERE shift_id=?`);
   const breaksBy = db.prepare(`SELECT start_time, end_time, label FROM shift_breaks WHERE shift_id=?`);
-  const insShift = db.prepare(`INSERT INTO shifts (user_id,location_id,shift_date,start_time,end_time,notes,created_by,kind,all_day,leave_hours) VALUES (?,?,?,?,?,?,?,?,?,?)`);
+  const insShift = db.prepare(`INSERT INTO shifts (user_id,location_id,shift_date,start_time,end_time,notes,created_by,kind,all_day,leave_hours,published) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
   const insJob = db.prepare(`INSERT OR IGNORE INTO shift_jobs (shift_id, job_id) VALUES (?,?)`);
   const insBrk = db.prepare(`INSERT INTO shift_breaks (shift_id, start_time, end_time, label) VALUES (?,?,?,?)`);
 
@@ -973,7 +1002,7 @@ function copyWeek(locId, fromWeek, toWeek, { overwrite = false, createdBy = null
       const nd = addDays(s.shift_date, offset);
       // Don't copy a shift that would double-book someone already working another location then.
       if (crossLocationConflict(s.user_id, locId, nd, s.start_time, s.end_time)) { skipped++; continue; }
-      const r = insShift.run(s.user_id, locId, nd, s.start_time, s.end_time, s.notes, createdBy, 'work', 0, null);
+      const r = insShift.run(s.user_id, locId, nd, s.start_time, s.end_time, s.notes, createdBy, 'work', 0, null, 0);  // copied shifts are drafts until Publish
       const nid = Number(r.lastInsertRowid);
       for (const j of jobsBy.all(s.id)) insJob.run(nid, j.job_id);
       for (const b of breaksBy.all(s.id)) insBrk.run(nid, b.start_time, b.end_time, b.label);
@@ -1031,7 +1060,7 @@ function copyDayForUser(locId, userId, fromDate, toDates, { overwrite = false, c
 
   const jobsBy = db.prepare(`SELECT job_id FROM shift_jobs WHERE shift_id=?`);
   const breaksBy = db.prepare(`SELECT start_time, end_time, label FROM shift_breaks WHERE shift_id=?`);
-  const insShift = db.prepare(`INSERT INTO shifts (user_id,location_id,shift_date,start_time,end_time,notes,created_by,kind,all_day,leave_hours) VALUES (?,?,?,?,?,?,?,?,?,?)`);
+  const insShift = db.prepare(`INSERT INTO shifts (user_id,location_id,shift_date,start_time,end_time,notes,created_by,kind,all_day,leave_hours,published) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
   const insJob = db.prepare(`INSERT OR IGNORE INTO shift_jobs (shift_id, job_id) VALUES (?,?)`);
   const insBrk = db.prepare(`INSERT INTO shift_breaks (shift_id, start_time, end_time, label) VALUES (?,?,?,?)`);
 
@@ -1050,7 +1079,7 @@ function copyDayForUser(locId, userId, fromDate, toDates, { overwrite = false, c
       for (const s of src) {
         // Don't copy a shift that would double-book them at another location then.
         if (crossLocationConflict(userId, locId, d, s.start_time, s.end_time)) { skipped++; skippedDates.add(d); continue; }
-        const r = insShift.run(userId, locId, d, s.start_time, s.end_time, s.notes, createdBy, 'work', 0, null);
+        const r = insShift.run(userId, locId, d, s.start_time, s.end_time, s.notes, createdBy, 'work', 0, null, 0);  // copied shifts are drafts until Publish
         const nid = Number(r.lastInsertRowid);
         for (const j of jobsBy.all(s.id)) insJob.run(nid, j.job_id);
         for (const b of breaksBy.all(s.id)) insBrk.run(nid, b.start_time, b.end_time, b.label);

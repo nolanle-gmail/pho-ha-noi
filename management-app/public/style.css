@@ -196,6 +196,17 @@ td.sched-name { font-size: .86rem; }
 .table-wrap.sched-wrap { overflow: visible; }
 .sched-table thead th { position: sticky; top: var(--sched-head-top, 0px); z-index: 8; background: var(--surface, #fff); }
 .sched-table thead th.sched-name { z-index: 9; }
+/* Draft (unpublished) shifts — dashed + hatched so a manager can tell at a glance what staff
+   can't see yet, with a small DRAFT tag. Cleared the moment the week is published. */
+.shift-card.draft { opacity: .82; border-style: dashed !important;
+  background-image: repeating-linear-gradient(45deg, transparent, transparent 6px, rgba(0,0,0,.045) 6px, rgba(0,0,0,.045) 12px); }
+.draft-tag { display: inline-block; font-size: .6rem; font-weight: 800; text-transform: uppercase; letter-spacing: .04em;
+  color: #fff; background: var(--muted); border-radius: 5px; padding: 0 .32em; margin-left: .28em; vertical-align: middle; }
+/* "N unpublished shifts — Publish" banner above the grid. */
+.sched-publish-bar { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap;
+  margin: 0 0 .6rem; padding: .5rem .8rem; border: 1px solid var(--low, #d97706); background: var(--low-bg, #fef3c7);
+  border-radius: 10px; font-size: .86rem; color: var(--ink); }
+.sched-publish-bar .btn { background: var(--shift-green, #4a9c2d); color: #fff; border-color: var(--shift-green-d, #3a7d22); }
 .sched-name-total { margin-top: .2rem; font-size: .78rem; font-weight: 700; color: var(--gold-strong, #b45309); }
 .sched-name-total.over { color: var(--out, #b91c1c); }
 .sched-leave-inc { display: block; margin-top: .05rem; font-size: .68rem; font-weight: 500; color: var(--info, #1d4ed8); }

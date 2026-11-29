@@ -3713,8 +3713,9 @@ async function renderLocSchedule() {
       // Colour the whole block by the job (the first one when several are assigned).
       const c = s.jobs.length ? jobColor(s.jobs[0].name) : null;
       const st = c ? ` style="background:${c.bg};border-color:${c.bd}"` : '';
-      return `<div class="shift-card${canEdit ? ' editable' : ''}${c ? ' has-job' : ''}"${st} data-shift="${s.id}">
-        <div class="shift-time">${to12h(s.start_time)}–${to12h(s.end_time)}</div>
+      const draft = s.published === 0;
+      return `<div class="shift-card${canEdit ? ' editable' : ''}${c ? ' has-job' : ''}${draft ? ' draft' : ''}"${st} data-shift="${s.id}">
+        <div class="shift-time">${to12h(s.start_time)}–${to12h(s.end_time)}${draft ? ' <span class="draft-tag" title="Not published — staff can’t see this yet">Draft</span>' : ''}</div>
         <div class="shift-jobs">${s.jobs.length ? s.jobs.map(j => esc(j.name)).join(', ') : 'no jobs'}</div>
         ${taskLine(s)}${brkLine(s)}
       </div>`;
@@ -3859,6 +3860,10 @@ async function renderLocSchedule() {
       ${anyFilter ? '<button class="btn sm ghost" id="fClear" title="Clear all filters">Clear</button>' : ''}
       <span class="sched-filter-total" title="Totals for the staff shown — hours and pay include paid leave (Paid Sick Leave + PTO); Unpaid Time Off is not counted">Showing <strong id="schShownCount">${shownStaff.length}</strong> of ${data.staff.length} · <strong>${totH.toFixed(2)} hrs</strong>${totLeave > 0 ? ` <span class="sched-leave-inc">(${totLeave.toFixed(2)} paid leave)</span>` : ''} · <strong>$${totPay.toFixed(2)}</strong></span>
     </div>
+    ${(canEdit && data.unpublished_count > 0) ? `<div class="sched-publish-bar">
+      <span>📝 <strong>${data.unpublished_count}</strong> unpublished ${data.unpublished_count === 1 ? 'shift' : 'shifts'} this week — staff can't see ${data.unpublished_count === 1 ? 'it' : 'them'} until you publish.</span>
+      <button class="btn sm" id="wkPublish">📣 Publish schedule</button>
+    </div>` : ''}
     </div>
     ${timeOffPanel}
     <div class="table-wrap sched-wrap"><table class="sched-table"><thead><tr>
@@ -3921,6 +3926,17 @@ async function renderLocSchedule() {
   $('locBody').querySelectorAll('[data-approve]').forEach(b => b.onclick = () => decideRequest(b.dataset.approve, 'approve', renderLocSchedule));
   $('locBody').querySelectorAll('[data-reject]').forEach(b => b.onclick = () => decideRequest(b.dataset.reject, 'reject', renderLocSchedule));
   if (!dayMode && canEdit && $('wkCopy')) $('wkCopy').onclick = () => copyWeekModal(data.week_start, data.location);
+  // Publish this week — flip every draft shift to live so staff finally see it. Confirms first,
+  // then re-renders (the drafts lose their dashed styling and the banner clears).
+  if (canEdit && $('wkPublish')) $('wkPublish').onclick = async () => {
+    const n = data.unpublished_count || 0;
+    if (!confirm(`Publish this week's schedule?\n\n${n} unpublished shift${n === 1 ? '' : 's'} will become visible in staff's My Schedule, and each affected staffer gets an in-app notice.`)) return;
+    try {
+      const r = await api('/schedule/publish', { method: 'POST', body: JSON.stringify({ location_id: data.location.id, week: data.week_start }) });
+      toast(r.published ? `Published — ${r.published} shift${r.published === 1 ? '' : 's'} posted to ${r.staff} staff member${r.staff === 1 ? '' : 's'}.` : 'Nothing to publish — already up to date.');
+      renderLocSchedule();
+    } catch (e) { toast(e.message, true); }
+  };
   if (!dayMode && canEdit && $('schAutoRoll')) $('schAutoRoll').onchange = async (e) => {
     const enabled = e.target.checked;
     try {
