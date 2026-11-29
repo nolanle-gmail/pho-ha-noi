@@ -142,6 +142,11 @@
   .bdg.wrap{ white-space:normal; text-align:center; line-height:1.08; }
   .bdg.flash{ animation:flash 1.3s ease-in-out infinite; }
   @keyframes flash{ 0%,100%{ filter:none; } 50%{ filter:brightness(1.22); } }
+  /* A hard blink (opacity pulse) for the two things a manager must catch at a glance:
+     a scheduled no-show reading LATE, and a scheduled break that got missed. */
+  @keyframes blink{ 0%,100%{ opacity:1; } 55%{ opacity:.26; } }
+  .iochip.in.late.blink{ animation:blink 1.05s ease-in-out infinite; }
+  .bchip.missed{ background:var(--red); color:#fff; box-shadow:none; animation:blink 1.05s ease-in-out infinite; }
 
   footer{ flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:1rem;
     padding:.25rem .9rem; color:var(--muted); font-weight:700; font-size:.82rem; }
@@ -259,7 +264,9 @@ function breakCell(s) {
     const chips = s.sched_breaks.map(t => {
       const soon = s.next_break === t && s.break_soon_min != null;
       const past = toMin(t) < NOWMIN;
-      return `<span class="bchip ${soon ? 'soon' : past ? 'past' : ''}">${fmt12(t)}</span>`;
+      // An overdue scheduled break that was never taken → flash its time red so the manager sees it.
+      const missed = s.break_missed && past && !soon;
+      return `<span class="bchip ${missed ? 'missed' : soon ? 'soon' : past ? 'past' : ''}">${fmt12(t)}</span>`;
     }).join('');
     return `<div class="bchips">${chips}</div>`;
   }
@@ -272,7 +279,7 @@ function ioCell(s) {
   const lateHere = s.late_min > 0 && s.status !== 'not_in';
   const inPart = s.clock_in
     ? `<span class="iochip in${lateHere ? ' late' : ''}">${fmt12c(s.clock_in)}</span>`
-    : (s.status === 'not_in' && s.late_min > 0 ? `<span class="iochip in late">LATE</span>` : '<span class="iochip none">—</span>');
+    : (s.status === 'not_in' && s.late_min > 0 ? `<span class="iochip in late blink">LATE</span>` : '<span class="iochip none">—</span>');
   const outPart = s.clock_out ? `<span class="iochip out">${fmt12c(s.clock_out)}</span>`
     : (s.forgot_out ? `<span class="iochip out forgot" title="Still clocked in past the end of the shift — looks like they forgot to clock out">⚠ no out</span>`
        : `<span class="iochip none">${s.status === 'out' ? '—' : '·'}</span>`);
