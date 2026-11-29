@@ -312,12 +312,12 @@ information only** — all three queries are scoped to today (the store's timezo
 **open from a previous day** (someone who forgot to clock out) is **not** carried over, so it never shows
 up as today's clock-in; that staffer simply reads **NOT IN YET** until they punch in today (2026-11-13). It **fits the TV automatically** — rows grow to
 fill the screen when there are few, and when there are more staff than fit in one vertical column it **lays
-them out side by side across up to 3 columns on ONE screen** (each column with its own header, a divider
+them out side by side across up to 4 columns on ONE screen** (each column with its own header, a divider
 between), so **everyone is visible at once with no page-flipping** (2026-11-21, owner request — staff disliked
 the board cycling through pages). It uses the **fewest columns needed** so rows stay as large as possible
-(1 column when all fit, 2–3 when the roster is bigger); only in the rare case that even 3 columns can't hold
-the day's roster at a readable height does it fall back to **paging between 3-column pages every ~15 s** (a
-page indicator then shows "Page 1 / 2"). On a 1080p TV a single 3-column page holds ~50+ staff, more than any
+(1 column when all fit, 2–4 when the roster is bigger); only in the rare case that even 4 columns can't hold
+the day's roster at a readable height does it fall back to **paging between 4-column pages every ~15 s** (a
+page indicator then shows "Page 1 / 2"). On a 1080p TV a single 4-column page holds ~80+ staff, more than any
 store's daily roster. It refreshes the data every ~8 s and holds a screen wake-lock. A
 **📺 Shift Board** link is on **every location's card in the Locations list** (rolled out to all stores
 2026-11-12) and in each location's **Time Clock** tab — both open that store's board in a new tab (slug
@@ -347,6 +347,21 @@ Missed break = amber, Missed task = purple** — a staffer who was late *and* to
 A **missed task** is a timed task still not started once it's overdue past `TASK_MISS_GRACE_MIN` (default 15) —
 at that point the purple flash stops and the purple dot (+ a red `⚠` on the task chip) takes over. Backend adds
 `task_missed` (+ summary count); `break_over_now` drives the long-break flash while `long_break` drives the dot.
+**Trimmed status, smaller fonts, 4-column packing + a red "forgot to clock out" pill (2026-11-28).** Four
+readability changes. (1) The **Status column is trimmed to three badges and nothing else** — **☕ On break**,
+**● Done**, **○ Not in yet**; a plain on-the-clock worker now shows **no badge** (the green **In** pill already
+says they're working), which keeps the column quiet on a busy day. The old **✓ ON THE CLOCK**, **BREAK IN Nm**,
+**DUE A BREAK** and **📋 START `<task>`** badges are gone *from the column*, but none of that is lost — the row
+still **flashes/tints** for those live states (break soon, on break, task due) and the steady **issue dots**
+(late / long break / missed break / missed task) are unchanged. (2) The **status badge and the In/Out/Break
+times are smaller** (and the whole row's font scales down further on dense days), so more staff fit legibly.
+(3) Rows now pack into **up to 4 columns** (was 3) at a **40 px minimum row height**, so a heavy day (e.g. San
+Jose) fits on one screen — a 1080p TV holds ~80+ staff on a single 4-column page before it ever pages. (4)
+**Forgot to clock out is now red, not grey:** when someone is **still on the clock past their shift's end** by
+more than `OUT_GRACE_MIN` (default **20 min**), the Out cell shows a red **⚠ no out** pill instead of the grey
+clock-out time. `GET /api/shiftboard/board` adds a per-staffer `forgot_out` flag, a `summary.forgot_out` count,
+and an `out_grace_min` threshold — a nudge to clock out, since the board only ever shows today's punches
+(an open punch from a previous day is never carried over).
 
 **Seated guests drop off the waitlist board (2026-10-06).** The waitlist lives in the Waitlist app's
 own DB; a seat on the Management side (floor plan, Table Map, or the visit lifecycle) couldn't touch
