@@ -347,7 +347,7 @@ Missed break = amber, Missed task = purple** — a staffer who was late *and* to
 A **missed task** is a timed task still not started once it's overdue past `TASK_MISS_GRACE_MIN` (default 15) —
 at that point the purple flash stops and the purple dot (+ a red `⚠` on the task chip) takes over. Backend adds
 `task_missed` (+ summary count); `break_over_now` drives the long-break flash while `long_break` drives the dot.
-**Trimmed status, smaller fonts, 4-column packing + a red "forgot to clock out" pill (2026-11-28).** Four
+**Trimmed status, smaller fonts, 4-column packing + a red "forgot to clock out" pill (2026-11-28).** Five
 readability changes. (1) The **Status column is trimmed to three badges and nothing else** — **☕ On break**,
 **● Done**, **○ Not in yet**; a plain on-the-clock worker now shows **no badge** (the green **In** pill already
 says they're working), which keeps the column quiet on a busy day. The old **✓ ON THE CLOCK**, **BREAK IN Nm**,
@@ -361,7 +361,12 @@ Jose) fits on one screen — a 1080p TV holds ~80+ staff on a single 4-column pa
 more than `OUT_GRACE_MIN` (default **20 min**), the Out cell shows a red **⚠ no out** pill instead of the grey
 clock-out time. `GET /api/shiftboard/board` adds a per-staffer `forgot_out` flag, a `summary.forgot_out` count,
 and an `out_grace_min` threshold — a nudge to clock out, since the board only ever shows today's punches
-(an open punch from a previous day is never carried over).
+(an open punch from a previous day is never carried over). (5) The **header strip was slimmed to a single
+compact row** — smaller title, legend-chip, clock and date fonts (title 1.45→1.2rem, chips 0.92→0.8rem,
+clock 1.3→1.1rem) — and, since the Status column is now badge-only, its **grid width was narrowed to widen
+the Staff column** (columns `2.7fr / 2.6fr / 1.5fr / 1.2fr` for Staff / In-Out-Break / Tasks / Status), so
+**full staff names display without truncation** in the normal 1–2-column layout (long names still ellipsize
+only in the rare 4-column high-density fallback).
 
 **Seated guests drop off the waitlist board (2026-10-06).** The waitlist lives in the Waitlist app's
 own DB; a seat on the Management side (floor plan, Table Map, or the visit lifecycle) couldn't touch
