@@ -2509,6 +2509,20 @@ seven days):
   prep, the coffee/espresso machine and kegs/draft lines, and the **Management** set covers
   cash-drawer reconciliation, bank deposit, the daily sales/labor review, timesheet
   approval, line check &amp; walk-through, and the opening/closing manager checklists.
+- **Draft & Publish — staff see nothing until you post it (2026-11-29).** A manager builds the week
+  privately: **every new work shift is a draft**, shown on the grid as a **dashed, hatched card with a
+  DRAFT tag** and **hidden from staff** — My Schedule (console + Staff app), the team "who's on" view,
+  the **Shift Board TV**, and even the clock kiosk's **lateness / no-show / missed-break** checks, so
+  nobody is judged on a shift they can't see. An amber banner pinned to the top of the grid reads
+  **"N unpublished shifts this week — staff can't see them until you publish,"** with a **📣 Publish
+  schedule** button. **Publish** (`POST /schedule/publish`, `manage` cap) flips that location-week's
+  drafts to live, resets each affected staffer's read/unread **👁️ eye**, and sends each one **a single
+  in-app notice** ("Your schedule for that week is posted") — **no SMS**. **Copy-a-week, Copy-a-day and
+  Auto-copy also create drafts** (an auto-rolled week still waits for Publish); **approved time-off
+  leave is visible immediately**. **Editing an already-published shift goes live right away** (the eye
+  flags "re-check"). Backed by `shifts.published` (DEFAULT 1, so every existing shift stayed visible on
+  rollout); `/schedule/week` returns each shift's `published` flag plus an `unpublished_count` for the
+  banner.
 - Click **+** on a day → set start/end, pick one or more **jobs** — the picker lists
   **roles only** (just the job name under its department); day-tasks are assigned on the
   **Day Tasks** board, not here — add paid **breaks** (10 min each; unlocked once a shift
