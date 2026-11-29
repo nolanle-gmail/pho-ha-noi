@@ -46,6 +46,8 @@
   .col + .col{ border-left:2px solid var(--line); }
   .board.cols-2 .trow,.board.cols-2 .thead{ padding-left:.45rem; padding-right:.45rem; }
   .board.cols-3 .trow,.board.cols-3 .thead{ padding-left:.35rem; padding-right:.35rem; }
+  .board.cols-4 .trow,.board.cols-4 .thead{ padding-left:.28rem; padding-right:.28rem; gap:.35rem; }
+  .board.cols-4 .col{ padding:0 .4rem; }
   .thead,.trow{ display:grid; grid-template-columns:2fr 2.6fr 1.5fr 1.9fr; align-items:center; gap:.5rem; }
   .thead{ flex:0 0 auto; padding:.2rem .7rem .3rem; color:var(--muted); font-weight:800; font-size:.8rem;
     text-transform:uppercase; letter-spacing:.03em; border-bottom:2px solid var(--line); }
@@ -72,12 +74,12 @@
   .punch.late{ color:var(--red); }
   .punch .ded{ color:var(--muted); font-weight:500; }
   .punch .sub{ display:block; font-size:calc(var(--fs) * .66); font-weight:600; }
-  .brk{ font-weight:800; font-size:calc(var(--fs) * .72); text-align:center; white-space:nowrap; }
+  .brk{ font-weight:800; font-size:calc(var(--fs) * .62); text-align:center; white-space:nowrap; }
   .brk .o,.brk-live .o{ color:var(--red); font-size:.8em; font-weight:800; }
   .brk .ok,.brk-live.ok{ color:var(--muted); font-weight:700; }
   .brk-live.o{ color:var(--red); }
   .bchips{ display:flex; gap:.3rem; flex-wrap:wrap; justify-content:center; align-items:center; }
-  .bchip{ font-weight:800; font-size:calc(var(--fs) * .64); padding:.12em .46em; border-radius:7px; background:#fff;
+  .bchip{ font-weight:800; font-size:calc(var(--fs) * .56); padding:.1em .42em; border-radius:7px; background:#fff;
     color:var(--ink); box-shadow:0 0 0 1.5px var(--line) inset; font-variant-numeric:tabular-nums; }
   .bchip.past{ opacity:.42; }
   .bchip.soon{ background:var(--amber); color:#fff; box-shadow:none; }
@@ -91,18 +93,20 @@
   @keyframes flashPurple{ 0%,100%{ background:var(--purple-bg); } 50%{ background:#ddc4fb; } }
   /* Combined In · Out · Break column: three parts split by "||" dividers, e.g. 10a || 5:15p || 1:45p 4:15p */
   .io{ display:flex; align-items:center; justify-content:center; gap:.3rem; min-width:0; overflow:hidden;
-    font-weight:600; font-size:calc(var(--fs) * .78); font-variant-numeric:tabular-nums; white-space:nowrap; }
+    font-weight:600; font-size:calc(var(--fs) * .68); font-variant-numeric:tabular-nums; white-space:nowrap; }
   .io .io-sep{ color:var(--muted); opacity:.5; font-weight:700; }
   .io .late{ color:var(--red); }
   .io .ded{ color:var(--muted); font-weight:500; }
   .io .iop{ display:inline-flex; align-items:center; gap:.25rem; }
   /* In / Out as colored pills (same chip shape as the break chips) so they're easy to tell apart:
      In = green, Out = grey, a late clock-in = red. */
-  .iochip{ font-weight:800; font-size:calc(var(--fs) * .64); padding:.12em .5em; border-radius:999px;
+  .iochip{ font-weight:800; font-size:calc(var(--fs) * .56); padding:.12em .46em; border-radius:999px;
     white-space:nowrap; display:inline-block; font-variant-numeric:tabular-nums; }
   .iochip.in{ background:var(--green); color:#fff; }
   .iochip.in.late{ background:var(--red); color:#fff; }
   .iochip.out{ background:var(--grey); color:#fff; }
+  /* Forgot to clock out: shift ended, still on the clock, never punched out → red, not grey. */
+  .iochip.out.forgot{ background:var(--red); color:#fff; }
   .iochip.none{ color:var(--muted); font-weight:600; }
   .io-h{ text-align:center; }
   .io-h .io-sep{ opacity:.6; margin:0 .2em; }
@@ -122,8 +126,8 @@
   .idots{ display:inline-flex; gap:.3em; align-items:center; margin-right:.15rem; }
   .idot{ width:calc(var(--fs) * .7); height:calc(var(--fs) * .7); border-radius:50%; display:inline-block;
     box-shadow:0 0 0 1.5px rgba(0,0,0,.06) inset; }
-  .bdg{ font-weight:800; font-size:calc(var(--fs) * .62); padding:.16em .5em; border-radius:999px; white-space:nowrap;
-    display:inline-flex; align-items:center; gap:.25em; letter-spacing:.01em; }
+  .bdg{ font-weight:800; font-size:calc(var(--fs) * .5); padding:.14em .42em; border-radius:999px; white-space:nowrap;
+    display:inline-flex; align-items:center; gap:.22em; letter-spacing:.01em; }
   .bdg.red{ background:var(--red); color:#fff; }
   .bdg.amber{ background:var(--amber); color:#fff; }
   .bdg.blue{ background:var(--blue); color:#fff; }
@@ -173,7 +177,7 @@ const shortLoc = (n) => String(n || '').replace(/^Ph[oở]\s*H[aà]\s*N[oộ]i\s
 const SLUG = decodeURIComponent((location.pathname.match(/^\/shiftboard\/(.+?)\/?$/i) || [, ''])[1] || '').trim();
 
 let dataTimer = null, pageTimer = null, lastData = null, curPage = 0, pages = 1, NOWMIN = 0;
-const PAGE_SECONDS = 15, REFRESH_SECONDS = 8, MIN_ROW = 48, MAX_ROW = 92, MAX_COLS = 3;
+const PAGE_SECONDS = 15, REFRESH_SECONDS = 8, MIN_ROW = 40, MAX_ROW = 92, MAX_COLS = 4;
 const fmt12 = (t) => { const [h, m] = String(t).split(':').map(Number); return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')}${h < 12 ? 'a' : 'p'}`; };
 // Compact 12-hour: drops ":00" on a whole hour (10:00→10a, 17:15→5:15p) — used in the tight In·Out·Break + Tasks columns.
 const fmt12c = (t) => { const [h, m] = String(t).split(':').map(Number); const hh = ((h + 11) % 12) + 1, ap = h < 12 ? 'a' : 'p'; return m ? `${hh}:${String(m).padStart(2, '0')}${ap}` : `${hh}${ap}`; };
@@ -206,14 +210,16 @@ async function pickStore() {
 // ── Live status badge: the single "what are they doing right now" chip ───────────────────────
 // Problems that already happened (late / long break / missed break / missed task) are shown as
 // coloured DOTS by dotsFor(), not here — so this badge only reflects the current, live state.
+// Status column is deliberately minimal — only three states show here: On break, Done, Not in
+// yet. A plain on-the-clock worker shows no badge (their green "In" clock pill already says they're
+// working), which keeps the column quiet on a busy day. Problems that already happened (late / long
+// break / missed break / missed task) still show as coloured dots via dotsFor(), and the row itself
+// still flashes/tints for live, actionable states (break soon, on break, task due) — none of that is
+// lost, it's just not repeated as text here.
 function badgesFor(s) {
-  if (s.task_soon) return `<span class="bdg purple flash">📋 START ${esc(s.task_soon_code || 'TASK')}${s.task_soon_in != null ? (s.task_soon_in > 0 ? ` IN ${s.task_soon_in}m` : ' NOW') : ''}</span>`;
-  if (s.on_break) return `<span class="bdg blue">☕ ON BREAK ${s.break_elapsed_min}m${s.break_over_now > 0 ? ` (+${s.break_over_now})` : ''}</span>`;
-  if (s.break_soon_min != null) return `<span class="bdg amber">☕ BREAK IN ${s.break_soon_min}m${s.next_break ? ` · ${fmt12(s.next_break)}` : ''}</span>`;
-  if (s.break_due) return `<span class="bdg amber">☕ DUE A BREAK</span>`;
-  if (s.status === 'in') return `<span class="bdg green">✓ ON THE CLOCK</span>`;
-  if (s.status === 'out') return `<span class="bdg grey">● DONE</span>`;
-  if (s.status === 'not_in') return `<span class="bdg grey">○ NOT IN YET</span>`;
+  if (s.on_break) return `<span class="bdg blue">☕ On break ${s.break_elapsed_min}m${s.break_over_now > 0 ? ` (+${s.break_over_now})` : ''}</span>`;
+  if (s.status === 'out') return `<span class="bdg grey">● Done</span>`;
+  if (s.status === 'not_in') return `<span class="bdg grey">○ Not in yet</span>`;
   return '';
 }
 
@@ -262,7 +268,9 @@ function ioCell(s) {
   const inPart = s.clock_in
     ? `<span class="iochip in${lateHere ? ' late' : ''}">${fmt12c(s.clock_in)}</span>`
     : (s.status === 'not_in' && s.late_min > 0 ? `<span class="iochip in late">LATE</span>` : '<span class="iochip none">—</span>');
-  const outPart = s.clock_out ? `<span class="iochip out">${fmt12c(s.clock_out)}</span>` : `<span class="iochip none">${s.status === 'out' ? '—' : '·'}</span>`;
+  const outPart = s.clock_out ? `<span class="iochip out">${fmt12c(s.clock_out)}</span>`
+    : (s.forgot_out ? `<span class="iochip out forgot" title="Still clocked in past the end of the shift — looks like they forgot to clock out">⚠ no out</span>`
+       : `<span class="iochip none">${s.status === 'out' ? '—' : '·'}</span>`);
   return `<span class="iop">${inPart}</span><span class="io-sep">||</span>`
     + `<span class="iop">${outPart}</span><span class="io-sep">||</span>`
     + `<span class="iop brk">${breakCell(s)}</span>`;
@@ -374,7 +382,7 @@ function layout() {
   cols = Math.max(1, Math.min(cols, Math.ceil(pageStaff.length / perCol)));  // no empty trailing columns
   const rowH = Math.max(MIN_ROW, Math.min(MAX_ROW, Math.floor(colRowsH / perCol)));
   document.documentElement.style.setProperty('--rowh', rowH + 'px');
-  document.documentElement.style.setProperty('--fs', Math.max(0.78, Math.min(1.15, rowH / 56)).toFixed(3) + 'rem');
+  document.documentElement.style.setProperty('--fs', Math.max(0.6, Math.min(1.15, rowH / 56)).toFixed(3) + 'rem');
   // Fill the columns, left to right, top to bottom (keeps the server's ordering readable).
   board.className = 'board cols-' + cols;
   board.innerHTML = '';

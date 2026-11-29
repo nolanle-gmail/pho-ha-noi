@@ -4821,6 +4821,10 @@ async function renderLocTimeClock() {
     : `<span class="badge gray">Clocked out</span>${missedOutBadge(r)}${r.short ? ' <span class="badge out">⚠ short</span>' : ''}${r.overtime_minutes > 0 ? ` <span class="badge blue">+${fmtDur(r.overtime_minutes)} OT</span>` : ''}`;
   const canEditTc = myCap('manage');
   const editBtn = (r) => canEditTc ? ` <button class="btn sm ghost" data-tcedit="${r.id}">${r.unscheduled ? '➕ Assign hours' : 'Adjust'}</button>` : '';
+  // A duplicate/overlapping entry (two punches for one shift). Prevention should stop these forming,
+  // but any already in the data get a badge + a Delete so a Manager/Admin can remove the redundant one.
+  const dupBadge = (r) => r.duplicate ? ' <span class="badge out" title="Two time entries for the same shift — delete the redundant one.">⚠ duplicate</span>' : '';
+  const delBtn = (r) => (r.duplicate && canEditTc) ? ` <button class="btn sm ghost" style="color:var(--out)" data-tcdel="${r.id}" data-name="${esc(r.name)}" data-in="${esc(r.clock_in || '')}" data-out="${esc(r.clock_out || '')}" title="Delete this duplicate time entry">🗑 Delete</button>` : '';
   // Colour chip for the role a person is scheduled as — same colours as the schedule.
   const tcJob = (job) => job ? ` <span class="tc-job" style="background:${jobColor(job).bg};border-color:${jobColor(job).bd}" title="${esc(job)}">${esc(job)}</span>` : '';
   // The scheduled shift block this punch belongs to (so each line says which shift it is).
@@ -4871,7 +4875,7 @@ async function renderLocTimeClock() {
     <td>${r.clock_out ? tcTag(r.clock_out, 'o') : '—'}${autoFlag(r)}${photoOut(r)}</td>
     <td>${fmtDur(r.worked_minutes)}${r.status === 'in' ? ' <span style="color:var(--muted)">so far</span>' : ''}</td>
     <td>${breakCell(r)}</td>
-    <td>${statusChip(r)}${r.status === 'in' && canEditTc ? ` <button class="btn sm" data-tcout="${r.id}" title="Clock this person out — for when they forgot">Clock out</button>` : ''}${editBtn(r)}</td></tr>`;
+    <td>${statusChip(r)}${dupBadge(r)}${r.status === 'in' && canEditTc ? ` <button class="btn sm" data-tcout="${r.id}" title="Clock this person out — for when they forgot">Clock out</button>` : ''}${editBtn(r)}${delBtn(r)}</td></tr>`;
       }
       const b = ln.block;
       return `<tr class="task-unassigned tc-row${i === 0 ? ' tc-grp' : ''}">
@@ -4944,6 +4948,12 @@ async function renderLocTimeClock() {
   $('locBody').querySelectorAll('[data-tcout]').forEach(b => b.onclick = () => {
     const r = data.entries.find(x => String(x.id) === String(b.dataset.tcout));
     if (r) tcClockOutModal(r, data.date === data.today);
+  });
+  $('locBody').querySelectorAll('[data-tcdel]').forEach(b => b.onclick = async () => {
+    const span = b.dataset.in ? `${b.dataset.in}${b.dataset.out ? '–' + b.dataset.out : ''}` : '';
+    if (!confirm(`Delete this duplicate time entry for ${b.dataset.name}${span ? ` (${span})` : ''}? This removes the redundant punch and its breaks — it can’t be undone. The other entry stays.`)) return;
+    try { await api('/timeclock/entry/' + b.dataset.tcdel, { method: 'DELETE' }); toast('Duplicate entry deleted'); renderLocTimeClock(); }
+    catch (e) { toast(e.message, true); }
   });
   $('locBody').querySelectorAll('[data-ovapprove]').forEach(b => b.onclick = async () => {
     try { await api('/timeclock/overrun/' + b.dataset.ovapprove + '/approve', { method: 'POST' }); toast('Extra hours approved'); renderLocTimeClock(); }

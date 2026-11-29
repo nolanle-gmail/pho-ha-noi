@@ -19,6 +19,7 @@ const BREAK_MISS_GRACE_MIN = parseInt(process.env.BREAK_MISS_GRACE_MIN || '', 10
 const BREAK_DUE_AFTER_MIN = parseInt(process.env.BREAK_DUE_AFTER_MIN || '', 10) || 240;  // earns a rest break per this many worked minutes (CA ~4h)
 const TASK_SOON_LEAD_MIN = parseInt(process.env.TASK_SOON_LEAD_MIN || '', 10) || 5;       // flash the row this many min before a timed task's start (until started/missed)
 const TASK_MISS_GRACE_MIN = parseInt(process.env.TASK_MISS_GRACE_MIN || '', 10) || 15;    // overdue this long & still not started → "missed task" (flash stops, a dot shows instead)
+const OUT_GRACE_MIN = parseInt(process.env.OUT_GRACE_MIN || '', 10) || 20;                 // still clocked in this long past shift end → "forgot to clock out" (Out cell turns red)
 
 // Light per-IP abuse guard (a TV polls on a timer; allow generous headroom).
 const rate = new Map();
@@ -172,6 +173,13 @@ router.get('/board', (req, res) => {
 
     const long_break = break_over_now > 0 || break_over_total > 0;
 
+    // "Forgot to clock out" — still on the clock well past the shift's end (the latest block end),
+    // so they never punched out. Only for normal same-day shifts (skip overnight, where end < start),
+    // and never once they've actually clocked out. Drives the red "no out" Out pill on the board.
+    const endMin = shift_end != null ? hhmmToMin(shift_end) : null;
+    const forgot_out = status === 'in' && startMin != null && endMin != null
+      && endMin >= startMin && (nowMin - endMin) > OUT_GRACE_MIN;
+
     // Today's day-tasks for this person: code + scheduled start + progress. A timed task that isn't
     // started/done yet drives the "task soon" row flash from TASK_SOON_LEAD_MIN before its start time,
     // and keeps flashing past the start until they Start it (never while they've clocked out for the day).
@@ -207,7 +215,7 @@ router.get('/board', (req, res) => {
       shift_start, shift_end, shift_blocks: blocks,
       clock_in, clock_out, status, worked_min,
       late_min, not_in_late: not_in_late > 0 ? not_in_late : 0,
-      on_break, break_start, break_elapsed_min, break_over_now,
+      on_break, break_start, break_elapsed_min, break_over_now, forgot_out,
       breaks_taken, break_total_min, break_over_total, breaks,
       sched_breaks, next_break, break_soon_min, break_missed, break_due, long_break,
       tasks: taskList, task_soon, task_soon_in, task_soon_code, task_missed,
@@ -237,13 +245,14 @@ router.get('/board', (req, res) => {
     break_due: staff.filter(s => s.break_due).length,
     task_soon: staff.filter(s => s.task_soon).length,
     task_missed: staff.filter(s => s.task_missed).length,
+    forgot_out: staff.filter(s => s.forgot_out).length,
   };
 
   res.json({
     ok: true,
     location: { id: loc.id, name: loc.name, slug: loc.slug || normSlug(loc.name) },
     date, timezone: tz, now_hhmm: localTime(tz, now), now_min: nowMin,
-    thresholds: { break_limit_min: BREAK_LIMIT_MIN, late_grace_min: LATE_GRACE_MIN, task_soon_lead_min: TASK_SOON_LEAD_MIN },
+    thresholds: { break_limit_min: BREAK_LIMIT_MIN, late_grace_min: LATE_GRACE_MIN, task_soon_lead_min: TASK_SOON_LEAD_MIN, out_grace_min: OUT_GRACE_MIN },
     staff, summary,
   });
 });

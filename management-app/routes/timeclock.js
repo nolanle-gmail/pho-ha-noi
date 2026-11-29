@@ -435,6 +435,17 @@ router.post('/kiosk/:slug/punch', kioskThrottle, (req, res) => {
           error: `Too early, ${staff.name} — your shift starts at ${fmt12h(tgt.sMin)}. You can clock in from ${fmt12h(tgt.sMin - EARLY_CLOCKIN_MAX_MIN)} (up to ${EARLY_CLOCKIN_MAX_MIN} minutes early).` });
       }
     }
+    // Duplicate guard: a time entry (open OR closed) may already be recorded for THIS shift
+    // block — most often a manager used "Enter hours" for it, and that entry is CLOSED, so the
+    // open-entry checks above don't see it. Warn and require an explicit confirm rather than
+    // silently creating a second entry. Only for a scheduled punch here; a split-shift's second
+    // block maps to a different block and won't match.
+    const dupEntry = ctx.here ? entryForSameBlock(staff.id, loc.id, date, localMinutesOfDay(tz, now), tz) : null;
+    if (dupEntry && !confirm) {
+      const span = `${localTime(tz, new Date(dupEntry.clock_in))}${dupEntry.clock_out ? `–${localTime(tz, new Date(dupEntry.clock_out))}` : ''}`;
+      return res.json({ confirm: true, reason: 'already_recorded',
+        message: `There’s already a time entry for this shift (${span}) — a manager may have entered it. Clock in anyway and create a second one?` });
+    }
     let reason = null, warn = null;
     if (ctx.here) {
       // Within the allowed window (≤ EARLY_CLOCKIN_MAX_MIN early, on time, or late) — nothing to confirm.
@@ -451,6 +462,7 @@ router.post('/kiosk/:slug/punch', kioskThrottle, (req, res) => {
       const why = { early: 'more than 30 minutes early', wrong_location: 'at a location they’re not scheduled at today', no_schedule: 'without being scheduled today', no_schedule_wrong_location: 'without being scheduled today, and at an unusual location' }[reason];
       notifyLeaders(loc.id, staff.id, 'Clock-in to review', `${staff.name} clocked in at ${locDisplay(loc.name)} ${why} (${localTime(tz, now)}). Please review it for their timesheet.`);
     }
+    if (dupEntry) notifyLeaders(loc.id, staff.id, 'Possible duplicate punch', `${staff.name} clocked in at ${locDisplay(loc.name)} for a shift that already had a recorded time entry — a second entry was created on confirm. Please review and remove the duplicate if it isn’t needed.`);
     // Still-pending sign-off from an earlier day → remind them to review it (never blocks clock-in).
     // Suppressed during training (REMIND_UNCONFIRMED_HOURS off) so staff aren't nagged while they learn.
     const pend = REMIND_UNCONFIRMED_HOURS ? db.prepare(`SELECT work_date FROM time_entries WHERE user_id=? AND clock_out IS NOT NULL
@@ -519,6 +531,24 @@ function shiftBlockForPunch(userId, locationId, workDate, clockInMin) {
   if (inside) return inside;
   // Else the next block that starts at/after the punch, else the last block of the day.
   return blocks.find(b => b.sMin >= clockInMin) || blocks[blocks.length - 1];
+}
+
+// Find a time entry (OPEN or CLOSED) already recorded for the SAME shift block as this punch.
+// Used to stop a clock-in from silently creating a duplicate when a manager has already
+// recorded the shift via "Enter hours" (a closed entry the clock_out-IS-NULL checks miss).
+// Returns the existing entry or null. Only meaningful for a scheduled punch: without a block
+// for `punchMin` it returns null, and a split-shift's other block maps to a different start
+// minute so it won't match — only a true same-block duplicate does.
+function entryForSameBlock(userId, locId, date, punchMin, tz) {
+  const target = shiftBlockForPunch(userId, locId, date, punchMin);
+  if (!target || target.sMin == null) return null;
+  for (const e of db.prepare(
+    `SELECT id, clock_in, clock_out FROM time_entries WHERE user_id=? AND location_id=? AND work_date=?`
+  ).all(userId, locId, date)) {
+    const eb = shiftBlockForPunch(userId, locId, date, localMinutesOfDay(tz, new Date(e.clock_in)));
+    if (eb && eb.sMin === target.sMin) return e;   // same block → duplicate candidate
+  }
+  return null;
 }
 
 // Minutes from a clock-in (its minute-of-day) to the SCHEDULED END of the block it belongs to,
@@ -825,6 +855,14 @@ router.post('/punch', requireRole(ROLES.MANAGE), (req, res) => {
     const openElse = db.prepare(`SELECT l.name AS loc_name FROM time_entries te JOIN locations l ON l.id=te.location_id
       WHERE te.user_id=? AND te.clock_out IS NULL AND te.location_id<>? ORDER BY te.id DESC LIMIT 1`).get(staff.id, locId);
     if (openElse) return res.status(409).json({ error: `${staff.name} is still clocked in at ${locDisplay(openElse.loc_name)} — clock them out there first.` });
+    // Duplicate guard: a time entry (incl. a CLOSED one a manager already recorded via "Enter
+    // hours") exists for THIS shift block — the open-entry check above misses closed ones. Block
+    // the second clock-in and point to the board, so we never create a duplicate here.
+    const dupBlk = entryForSameBlock(staff.id, locId, date, localMinutesOfDay(tz, new Date()), tz);
+    if (dupBlk) {
+      const span = `${localTime(tz, new Date(dupBlk.clock_in))}${dupBlk.clock_out ? `–${localTime(tz, new Date(dupBlk.clock_out))}` : ''}`;
+      return res.status(409).json({ error: `${staff.name} already has a time entry for this shift (${span}). Adjust or delete it on the Time Clock board instead of clocking in again.` });
+    }
     const sched = scheduledMinutes(staff.id, locId, date);
     const now = new Date();
     const late = lateMinutesFor(staff.id, locId, date, tz, now);
@@ -1034,6 +1072,26 @@ router.get('/board', requireRole(ROLES.MANAGE), (req, res) => {
       photo_in: ph.in, photo_out: ph.out,
     };
   });
+  // Flag duplicate / overlapping entries for the same person so the board can offer to delete the
+  // redundant one: two entries covering the SAME scheduled block, or whose clock windows overlap.
+  // (The prevention guards above should stop these forming; this surfaces anything already in the
+  // data for one-click cleanup. An open entry's end is treated as "still running" so it overlaps a
+  // later punch.) Same-day only — an overnight carryover from a prior day is never a duplicate.
+  { const toMin2 = (h) => { if (!h) return null; const [hh, mm] = String(h).split(':').map(Number); return hh * 60 + (mm || 0); };
+    const byUid = {};
+    for (const r of rows) (byUid[r.user_id] || (byUid[r.user_id] = [])).push(r);
+    for (const list of Object.values(byUid)) {
+      for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+        const a = list[i], b = list[j];
+        if (a.work_date !== b.work_date) continue;
+        const sameBlock = !!a.block_start && a.block_start === b.block_start;
+        const as = toMin2(a.clock_in_hhmm), ae = a.clock_out_hhmm ? toMin2(a.clock_out_hhmm) : 1441;
+        const bs = toMin2(b.clock_in_hhmm), be = b.clock_out_hhmm ? toMin2(b.clock_out_hhmm) : 1441;
+        const overlap = as != null && bs != null && as < be && bs < ae;
+        if (sameBlock || overlap) { a.duplicate = 1; b.duplicate = 1; }
+      }
+    }
+  }
   // Scheduled today but no punch yet → "not in". Keep each person's individual shift BLOCKS so a
   // multi-shift day shows a line per shift here too (not just one merged span).
   const schedRows = db.prepare(`SELECT u.id, u.name, u.employee_code, s.start_time, s.end_time
@@ -1069,6 +1127,7 @@ router.get('/board', requireRole(ROLES.MANAGE), (req, res) => {
       short: rows.filter(r => r.short).length,
       overtime: rows.filter(r => r.overtime_minutes > 0).length,
       missed_out: rows.filter(r => r.auto_closed || r.forced_out).length,
+      duplicates: rows.filter(r => r.duplicate).length,
     },
   });
 });
@@ -1114,6 +1173,20 @@ function localWallToInstant(tz, dateStr, hhmm) {
   const asUTC = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute);
   return new Date(guess - (asUTC - guess));
 }
+
+// Manager / Admin: delete a time-clock entry — used to remove a REDUNDANT duplicate the
+// board flags (two entries for one shift). FK-safe: clears the entry's break punches and
+// any alert that references it first. The kept entry is untouched.
+router.delete('/entry/:id', requireRole(ROLES.MANAGE), (req, res) => {
+  const e = db.prepare(`SELECT * FROM time_entries WHERE id=?`).get(req.params.id);
+  if (!e) return res.status(404).json({ error: 'Time entry not found.' });
+  if (!ownsLocation(req, e.location_id)) return res.status(403).json({ error: 'Not your location.' });
+  db.prepare(`DELETE FROM time_entry_breaks WHERE time_entry_id=?`).run(e.id);
+  try { db.prepare(`UPDATE staff_alerts SET time_entry_id=NULL WHERE time_entry_id=?`).run(e.id); } catch { /* table/col may differ */ }
+  db.prepare(`DELETE FROM time_entries WHERE id=?`).run(e.id);
+  auditLog(req, 'time_entry_delete', 'user', e.user_id, { time_entry_id: e.id, location_id: e.location_id, work_date: e.work_date, clock_in: e.clock_in, clock_out: e.clock_out });
+  res.json({ success: true });
+});
 
 // Manager / shift-lead: assign work hours to (and/or correct the punch times of)
 // one time-clock entry — the fix for a substitute who clocks in unscheduled, or any

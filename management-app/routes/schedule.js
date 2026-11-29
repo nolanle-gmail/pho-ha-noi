@@ -838,24 +838,35 @@ function setShiftBreaks(shiftId, userId, shiftDate, breaks, shiftStart, shiftEnd
 // same person's WORK shift at a DIFFERENT location on the same day. Only shifts with
 // concrete start/end times are compared (a timeless placeholder can't be checked).
 // Returns an error string to block on, or null when there's no conflict.
-function crossLocationConflict(userId, locId, date, start, end) {
+// A WORK shift must not overlap the same person's other WORK shift on the same day —
+// NOT at another location (they can't be in two places at once) AND not at THIS location
+// (an overlapping or exact-duplicate shift is never valid; non-overlapping blocks of a
+// split shift are fine). Only shifts with concrete start/end times are compared. Pass the
+// shift's own id as excludeShiftId when editing so it isn't compared against itself.
+// Returns an error string to block on, or null when there's no conflict.
+function shiftConflict(userId, locId, date, start, end, excludeShiftId = null) {
   const valid = (t) => /^\d{2}:\d{2}$/.test(String(t || ''));
   if (!valid(start) || !valid(end)) return null;
   let s0 = toMin(start), e0 = toMin(end); if (e0 <= s0) e0 += 1440;   // handle an overnight shift
-  const rows = db.prepare(`SELECT s.start_time, s.end_time, l.name AS loc_name
+  const rows = db.prepare(`SELECT s.id, s.start_time, s.end_time, s.location_id, l.name AS loc_name
     FROM shifts s JOIN locations l ON l.id = s.location_id
-    WHERE s.user_id=? AND s.shift_date=? AND s.kind='work' AND s.location_id<>?
-      AND s.start_time IS NOT NULL AND s.end_time IS NOT NULL`).all(userId, date, locId);
+    WHERE s.user_id=? AND s.shift_date=? AND s.kind='work'
+      AND s.start_time IS NOT NULL AND s.end_time IS NOT NULL
+      AND (? IS NULL OR s.id<>?)`).all(userId, date, excludeShiftId, excludeShiftId);
   for (const o of rows) {
     if (!valid(o.start_time) || !valid(o.end_time)) continue;
     let os = toMin(o.start_time), oe = toMin(o.end_time); if (oe <= os) oe += 1440;
     if (s0 < oe && os < e0) {                                          // the two time ranges overlap
       const where = String(o.loc_name || '').replace(/^Ph[oở]\s*H[aà]\s*N[oộ]i\s*[—–-]\s*/i, '').trim() || o.loc_name;
-      return `That staff member is already scheduled at ${where} from ${o.start_time} to ${o.end_time} that day — they can't be at two locations at the same time.`;
+      return String(o.location_id) === String(locId)
+        ? `That staff member already has a shift from ${o.start_time} to ${o.end_time} that day at this location — overlapping or duplicate shifts aren’t allowed. Edit the existing shift instead.`
+        : `That staff member is already scheduled at ${where} from ${o.start_time} to ${o.end_time} that day — they can't be at two locations at the same time.`;
     }
   }
   return null;
 }
+// Older name kept for the copy-week / copy-day call sites that reference it.
+const crossLocationConflict = shiftConflict;
 
 router.post('/shifts', requireRole(ROLES.MANAGE), (req, res) => {
   const p = prepareShift(req, res);
@@ -888,7 +899,7 @@ router.put('/shifts/:id', requireRole(ROLES.MANAGE), (req, res) => {
   const date = req.body.shift_date !== undefined ? req.body.shift_date : shift.shift_date;
   const notes = req.body.notes !== undefined ? (req.body.notes || null) : shift.notes;
   if (!isLeave) {
-    const conflict = crossLocationConflict(shift.user_id, shift.location_id, date, start, end);
+    const conflict = shiftConflict(shift.user_id, shift.location_id, date, start, end, shift.id);
     if (conflict) return res.status(409).json({ error: conflict });
   }
   db.prepare(`UPDATE shifts SET shift_date=?, start_time=?, end_time=?, notes=?, kind=?, all_day=?, leave_hours=?, updated_at=datetime('now') WHERE id=?`)

@@ -408,6 +408,15 @@ const check = (name, ok, detail = '') => {
     r = await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(mgr.token),
       body: JSON.stringify({ user_id: schedStaff.id, location_id: loc2, shift_date: wk.days[1], start_time: '09:00', end_time: '17:00' }) });
     check('manager cannot schedule another location (403)', r.status === 403, 'status=' + r.status);
+    // Same-location overlap / duplicate prevention: schedStaff already has 08:00–17:00 at loc1 on days[1].
+    r = await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(mgr.token),
+      body: JSON.stringify({ user_id: schedStaff.id, location_id: loc1, shift_date: wk.days[1], start_time: '10:00', end_time: '12:00' }) });
+    check('same-location overlapping shift rejected (409)', r.status === 409, 'status=' + r.status);
+    r = await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(mgr.token),
+      body: JSON.stringify({ user_id: schedStaff.id, location_id: loc1, shift_date: wk.days[1], start_time: '18:00', end_time: '20:00' }) });
+    const splitOk = await j(r);
+    check('non-overlapping split shift still allowed (200)', r.status === 200 && !!splitOk.id, 'status=' + r.status + ' ' + JSON.stringify(splitOk).slice(0, 60));
+    if (splitOk && splitOk.id) await fetch(base + `/api/schedule/shifts/${splitOk.id}`, { method: 'DELETE', headers: H(mgr.token) });
     r = await fetch(base + `/api/schedule/week?location_id=${loc1}`, { headers: H(emp.token) });
     check('employee blocked from location schedule (403)', r.status === 403, 'status=' + r.status);
     const myWk = await j(await fetch(base + '/api/schedule/my-week', { headers: H(emp.token) }));
@@ -736,6 +745,51 @@ const check = (name, ok, detail = '') => {
       }
       _mdb.prepare("DELETE FROM shifts WHERE user_id=? AND location_id=? AND shift_date=?").run(ni.id, loc1, today);
     }
+
+    // ── Kiosk clock-in duplicate guard: a CLOSED manager "Enter hours" entry for the shift
+    //    must make the kiosk WARN (confirm) instead of silently creating a second entry. ──
+    { const _kdb = require('../db/database');
+      const ks = _kdb.prepare("SELECT id, employee_code FROM users WHERE location_id=? AND is_active=1 AND role<>'owner' AND employee_code IS NOT NULL AND employee_code<>'' AND id<>? ORDER BY id LIMIT 1").get(loc1, emp.user.id);
+      const kClean = () => { for (const te of _kdb.prepare("SELECT id FROM time_entries WHERE user_id=? AND work_date=?").all(ks.id, today)) {
+          _kdb.prepare("DELETE FROM time_entry_breaks WHERE time_entry_id=?").run(te.id);
+          try { _kdb.prepare("DELETE FROM staff_alerts WHERE time_entry_id=?").run(te.id); } catch {}
+          _kdb.prepare("DELETE FROM time_entries WHERE id=?").run(te.id);
+        } _kdb.prepare("DELETE FROM shifts WHERE user_id=? AND location_id=? AND shift_date=?").run(ks.id, loc1, today); };
+      if (ks && ks.employee_code) {
+        kClean();
+        // Day-spanning shift so "now" is always inside the block regardless of CI wall-clock (no too-early block).
+        _kdb.prepare("INSERT INTO shifts (user_id,location_id,shift_date,start_time,end_time,kind) VALUES (?,?,?,?,?, 'work')").run(ks.id, loc1, today, '00:01', '23:59');
+        const mr = await j(await fetch(base + '/api/timeclock/entry', { method: 'POST', headers: H(mgr.token), body: JSON.stringify({ location_id: loc1, user_id: ks.id, work_date: today, clock_in: '09:00', clock_out: '17:00' }) }));
+        check('kiosk-guard setup: manager recorded the shift via Enter hours', mr.success === true, JSON.stringify(mr));
+        const kioskPunch = (body) => fetch(base + '/api/timeclock/kiosk/san-jose/punch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const g1 = await j(await kioskPunch({ employee_code: ks.employee_code, action: 'in' }));
+        check('kiosk clock-in warns on an already-recorded shift (no silent dup)', g1.confirm === true && g1.reason === 'already_recorded', JSON.stringify(g1));
+        const before = _kdb.prepare("SELECT COUNT(*) c FROM time_entries WHERE user_id=? AND work_date=?").get(ks.id, today).c;
+        const g2 = await j(await kioskPunch({ employee_code: ks.employee_code, action: 'in', confirm: true }));
+        const after = _kdb.prepare("SELECT COUNT(*) c FROM time_entries WHERE user_id=? AND work_date=?").get(ks.id, today).c;
+        check('kiosk clock-in creates the second entry only on explicit confirm', g2.success === true && g2.action === 'in' && after === before + 1, JSON.stringify({ action: g2.action, before, after }));
+        // The board flags both entries as duplicates and offers a Delete on the redundant one.
+        let kbd = await j(await fetch(base + `/api/timeclock/board?location_id=${loc1}&date=${today}`, { headers: H(mgr.token) }));
+        const ksEntries = kbd.entries.filter(e => e.user_id === ks.id);
+        check('board flags the duplicate entries + counts them', ksEntries.length >= 2 && ksEntries.every(e => e.duplicate) && kbd.summary.duplicates >= 2, JSON.stringify({ n: ksEntries.length, dup: ksEntries.map(e => e.duplicate), sum: kbd.summary.duplicates }));
+        const delId = ksEntries[ksEntries.length - 1].id;
+        r = await fetch(base + '/api/timeclock/entry/' + delId, { method: 'DELETE', headers: H(emp.token) });
+        check('non-manager cannot delete a time entry (403)', r.status === 403, 'status=' + r.status);
+        r = await fetch(base + '/api/timeclock/entry/' + delId, { method: 'DELETE', headers: H(mgr.token) });
+        check('manager deletes the redundant duplicate entry (200)', r.status === 200, 'status=' + r.status);
+        const kleft = _kdb.prepare("SELECT COUNT(*) c FROM time_entries WHERE user_id=? AND work_date=?").get(ks.id, today).c;
+        check('duplicate removed, the other entry kept', kleft === after - 1, 'left=' + kleft);
+        kbd = await j(await fetch(base + `/api/timeclock/board?location_id=${loc1}&date=${today}`, { headers: H(mgr.token) }));
+        check('board no longer flags a duplicate after the delete', !kbd.entries.filter(e => e.user_id === ks.id).some(e => e.duplicate), 'dupCount=' + kbd.summary.duplicates);
+        kClean();
+      } else { check('kiosk-guard test has a staffer with an employee code', false, 'no eligible staffer found'); }
+    }
+
+    // Manager clock-in must also refuse to duplicate: Employee One already has a CLOSED entry for
+    // today's shift (from the clock-out test above), so a fresh manager punch-in is blocked — the
+    // manager should Adjust/Delete on the board instead of creating a second entry.
+    r = await punch({ location_id: loc1, employee_code: 'PHN-0014', password: 'Employee123!', action: 'in' });
+    check('manager clock-in blocked when the shift already has an entry (409)', r.status === 409, 'status=' + r.status);
 
     // ── Manager adds/removes a scheduled break from the Time Clock Adjust modal ──
     // Employee One has a 09:00–17:00 shift today; add a 12:00 break, see it on the board, remove it.
@@ -2274,6 +2328,7 @@ const check = (name, ok, detail = '') => {
       const sb = await SB('/board?slug=' + encodeURIComponent(slug));
       check('shiftboard board ok + shape', sb.ok === true && !!sb.location && Array.isArray(sb.staff) && !!sb.summary && typeof sb.summary.total === 'number', JSON.stringify({ ok: sb.ok, hasLoc: !!sb.location, staff: Array.isArray(sb.staff), sum: !!sb.summary }));
       check('shiftboard carries tasks + task-soon/missed shape', sb.staff.every(s => Array.isArray(s.tasks) && 'task_soon' in s && 'task_missed' in s) && typeof sb.summary.task_soon === 'number' && typeof sb.summary.task_missed === 'number' && sb.thresholds && typeof sb.thresholds.task_soon_lead_min === 'number', JSON.stringify({ task_soon_sum: sb.summary.task_soon, task_missed_sum: sb.summary.task_missed, lead: sb.thresholds && sb.thresholds.task_soon_lead_min }));
+      check('shiftboard carries forgot-to-clock-out flag', sb.staff.every(s => 'forgot_out' in s && typeof s.forgot_out === 'boolean') && typeof sb.summary.forgot_out === 'number' && sb.thresholds && typeof sb.thresholds.out_grace_min === 'number', JSON.stringify({ forgot_sum: sb.summary.forgot_out, grace: sb.thresholds && sb.thresholds.out_grace_min }));
       const sbBad = await fetch(base + '/api/shiftboard/board?slug=nope-' + Date.now());
       check('shiftboard unknown slug → 404', sbBad.status === 404, 'status=' + sbBad.status);
     }
