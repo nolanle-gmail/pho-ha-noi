@@ -2520,9 +2520,13 @@ seven days):
   in-app notice** ("Your schedule for that week is posted") — **no SMS**. **Copy-a-week, Copy-a-day and
   Auto-copy also create drafts** (an auto-rolled week still waits for Publish); **approved time-off
   leave is visible immediately**. **Editing an already-published shift goes live right away** (the eye
-  flags "re-check"). Backed by `shifts.published` (DEFAULT 1, so every existing shift stayed visible on
-  rollout); `/schedule/week` returns each shift's `published` flag plus an `unpublished_count` for the
-  banner.
+  flags "re-check"). **Unpublish to pull a week back:** once a week is fully published the banner turns into
+  a green **"✅ Published — staff can see this week's schedule"** strip with an **Unpublish** button; it
+  (`POST /schedule/unpublish`, `manage` cap) flips the week's published **work** shifts back to drafts so
+  staff stop seeing them — **silently, no staff notice** — while **approved leave stays visible**, and the
+  banner returns to its amber Publish state so the manager can rework and republish. Backed by
+  `shifts.published` (DEFAULT 1, so every existing shift stayed visible on rollout); `/schedule/week`
+  returns each shift's `published` flag plus `unpublished_count` and `published_count` for the banner.
 - Click **+** on a day → set start/end, pick one or more **jobs** — the picker lists
   **roles only** (just the job name under its department); day-tasks are assigned on the
   **Day Tasks** board, not here — add paid **breaks** (10 min each; unlocked once a shift
