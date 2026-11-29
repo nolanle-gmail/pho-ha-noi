@@ -1,6 +1,6 @@
 # Phở Hà Nội — Platform Handbook
 
-_Last updated: November 28, 2026_
+_Last updated: November 29, 2026_
 
 One reference for the whole system: how the apps fit together, the full back-end
 database design, the day-to-day workflows, and a role-by-role guide you can hand
@@ -2583,6 +2583,13 @@ seven days):
     count as you type, and is remembered with the other filters; **Clear** empties it too.
   - A **Clear** button resets the filters, and a totals chip on the right reads
     **"Showing *N* of *M* · *X* hrs · $*Y*"** for the staff currently shown.
+- **Frozen top while you scroll (2026-11-29)** — on a long roster the **week controls, the
+  Auto-copy toggle, the whole filter bar** (with the "Showing *N* · hrs · $" totals) **and the
+  day-of-week header row stay pinned** as the staff list scrolls, so a scheduler always sees which
+  week they're in, the active filters, and which column is which day. They stick just beneath the
+  console's own sticky top bar (`position: sticky`; the schedule table uses a non-scrolling wrapper
+  so the sticky `<thead>` isn't trapped, and `fitSchedSticky()` measures the offsets and re-measures
+  on resize). Only the location **Schedule** tab behaves this way.
 - **One location at a time (no double-booking)** — a staff member can't be in two places
   at once. Adding or editing a **work shift** is refused if it **overlaps the same person's
   work shift at a different location on the same day** — the shift dialog shows e.g.
