@@ -355,8 +355,12 @@ says they're working), which keeps the column quiet on a busy day. The old **✓
 still **flashes/tints** for those live states (break soon, on break, task due) and the steady **issue dots**
 (late / long break / missed break / missed task) are unchanged. (2) The **status badge and the In/Out/Break
 times are smaller** (and the whole row's font scales down further on dense days), so more staff fit legibly.
-(3) Rows now pack into **up to 4 columns** (was 3) at a **40 px minimum row height**, so a heavy day (e.g. San
-Jose) fits on one screen — a 1080p TV holds ~80+ staff on a single 4-column page before it ever pages. (4)
+(3) Rows now pack into **up to 4 columns** (was 3) so a heavy day (e.g. San Jose) fits on one screen — a 1080p
+TV holds ~80+ staff on a single 4-column page before it ever pages. **The density now adapts (2026-11-29):**
+when the whole roster fits in **1–2 roomy columns**, rows stay tall and the **font is a little larger** (cap
+lifted 1.15→1.30rem) so it reads big across the room; once it needs **3–4 columns**, rows pack to a **tighter
+32 px floor** and the **Tasks column narrows** (its grid share drops and its chips shrink, the freed width
+going to Staff for full names), so even a big roster lands on one page. (4)
 **Forgot to clock out is now red, not grey:** when someone is **still on the clock past their shift's end** by
 more than `OUT_GRACE_MIN` (default **20 min**), the Out cell shows a red **⚠ no out** pill instead of the grey
 clock-out time. `GET /api/shiftboard/board` adds a per-staffer `forgot_out` flag, a `summary.forgot_out` count,
