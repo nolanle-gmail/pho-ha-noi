@@ -48,6 +48,11 @@
   .board.cols-3 .trow,.board.cols-3 .thead{ padding-left:.35rem; padding-right:.35rem; }
   .board.cols-4 .trow,.board.cols-4 .thead{ padding-left:.28rem; padding-right:.28rem; gap:.35rem; }
   .board.cols-4 .col{ padding:0 .4rem; }
+  /* Dense boards (3–4 columns): narrow the Tasks column (and shrink its chips) so a big roster
+     fits — the freed width goes to Staff for full names. */
+  .board.cols-3 .thead,.board.cols-3 .trow,
+  .board.cols-4 .thead,.board.cols-4 .trow{ grid-template-columns:2.8fr 2.6fr 1fr 1.2fr; }
+  .board.cols-3 .tchip,.board.cols-4 .tchip{ font-size:calc(var(--fs) * .58); }
   .thead,.trow{ display:grid; grid-template-columns:2.7fr 2.6fr 1.5fr 1.2fr; align-items:center; gap:.5rem; }
   .thead{ flex:0 0 auto; padding:.2rem .7rem .3rem; color:var(--muted); font-weight:800; font-size:.8rem;
     text-transform:uppercase; letter-spacing:.03em; border-bottom:2px solid var(--line); }
@@ -177,7 +182,7 @@ const shortLoc = (n) => String(n || '').replace(/^Ph[oở]\s*H[aà]\s*N[oộ]i\s
 const SLUG = decodeURIComponent((location.pathname.match(/^\/shiftboard\/(.+?)\/?$/i) || [, ''])[1] || '').trim();
 
 let dataTimer = null, pageTimer = null, lastData = null, curPage = 0, pages = 1, NOWMIN = 0;
-const PAGE_SECONDS = 15, REFRESH_SECONDS = 8, MIN_ROW = 40, MAX_ROW = 92, MAX_COLS = 4;
+const PAGE_SECONDS = 15, REFRESH_SECONDS = 8, MIN_ROW = 40, DENSE_MIN_ROW = 32, MAX_ROW = 92, MAX_COLS = 4;
 const fmt12 = (t) => { const [h, m] = String(t).split(':').map(Number); return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')}${h < 12 ? 'a' : 'p'}`; };
 // Compact 12-hour: drops ":00" on a whole hour (10:00→10a, 17:15→5:15p) — used in the tight In·Out·Break + Tasks columns.
 const fmt12c = (t) => { const [h, m] = String(t).split(':').map(Number); const hh = ((h + 11) % 12) + 1, ap = h < 12 ? 'a' : 'p'; return m ? `${hh}:${String(m).padStart(2, '0')}${ap}` : `${hh}${ap}`; };
@@ -371,7 +376,13 @@ function layout() {
   board.className = 'board cols-1';
   board.innerHTML = `<div class="col">${colHeader()}<div class="rows"></div></div>`;
   const colRowsH = (board.querySelector('.rows') || board).clientHeight || board.clientHeight;
-  const fitPerCol = Math.max(1, Math.floor(colRowsH / MIN_ROW));
+  // If the whole roster fits in at most TWO roomy columns, keep rows tall (MIN_ROW) so the board
+  // reads big on a TV. Once it needs more, switch to a tighter floor (DENSE_MIN_ROW) so 3–4 columns
+  // can still hold everyone on one page.
+  const fitBase = Math.max(1, Math.floor(colRowsH / MIN_ROW));
+  const dense = staff.length > 2 * fitBase;
+  const minRow = dense ? DENSE_MIN_ROW : MIN_ROW;
+  const fitPerCol = Math.max(1, Math.floor(colRowsH / minRow));
   // Columns needed to show everyone at once (capped at MAX_COLS).
   let cols = Math.min(MAX_COLS, Math.max(1, Math.ceil(staff.length / fitPerCol)));
   const pageCap = cols * fitPerCol;
@@ -380,9 +391,11 @@ function layout() {
   const pageStaff = staff.slice(curPage * pageCap, curPage * pageCap + pageCap);
   const perCol = Math.max(1, Math.ceil(pageStaff.length / cols));
   cols = Math.max(1, Math.min(cols, Math.ceil(pageStaff.length / perCol)));  // no empty trailing columns
-  const rowH = Math.max(MIN_ROW, Math.min(MAX_ROW, Math.floor(colRowsH / perCol)));
+  const rowH = Math.max(minRow, Math.min(MAX_ROW, Math.floor(colRowsH / perCol)));
   document.documentElement.style.setProperty('--rowh', rowH + 'px');
-  document.documentElement.style.setProperty('--fs', Math.max(0.6, Math.min(1.15, rowH / 56)).toFixed(3) + 'rem');
+  // 1–2 columns → allow a larger font (there's room); 3–4 columns → cap tighter to stay dense.
+  const fsMax = cols <= 2 ? 1.3 : 1.12;
+  document.documentElement.style.setProperty('--fs', Math.max(0.6, Math.min(fsMax, rowH / 56)).toFixed(3) + 'rem');
   // Fill the columns, left to right, top to bottom (keeps the server's ordering readable).
   board.className = 'board cols-' + cols;
   board.innerHTML = '';
