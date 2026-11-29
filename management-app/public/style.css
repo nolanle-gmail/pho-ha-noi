@@ -207,6 +207,9 @@ td.sched-name { font-size: .86rem; }
   margin: 0 0 .6rem; padding: .5rem .8rem; border: 1px solid var(--low, #d97706); background: var(--low-bg, #fef3c7);
   border-radius: 10px; font-size: .86rem; color: var(--ink); }
 .sched-publish-bar .btn { background: var(--shift-green, #4a9c2d); color: #fff; border-color: var(--shift-green-d, #3a7d22); }
+/* Fully-published week: a calm green strip with a neutral Unpublish (pull-back) button. */
+.sched-publish-bar.published { border-color: var(--ok, #16a34a); background: var(--ok-bg, #dcfce7); }
+.sched-publish-bar .btn.ghost { background: #fff; color: var(--ink); border-color: var(--line); }
 .sched-name-total { margin-top: .2rem; font-size: .78rem; font-weight: 700; color: var(--gold-strong, #b45309); }
 .sched-name-total.over { color: var(--out, #b91c1c); }
 .sched-leave-inc { display: block; margin-top: .05rem; font-size: .68rem; font-weight: 500; color: var(--info, #1d4ed8); }

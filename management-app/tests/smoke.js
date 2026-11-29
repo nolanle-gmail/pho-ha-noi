@@ -445,7 +445,16 @@ const check = (name, ok, detail = '') => {
       const emAfter = await j(await fetch(base + `/api/schedule/my-week?week=${farWk}`, { headers: H(emp.token) }));
       check('publish: staff now see the shift', (emAfter.shifts || []).some(s => s.id === dRes.id), 'n=' + (emAfter.shifts || []).length);
       const mw2 = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}&week=${farWk}`, { headers: H(mgr.token) }));
-      check('publish: unpublished_count clears to 0', mw2.unpublished_count === 0, 'count=' + mw2.unpublished_count);
+      check('publish: unpublished_count clears to 0, published_count=1', mw2.unpublished_count === 0 && mw2.published_count === 1, JSON.stringify({ u: mw2.unpublished_count, p: mw2.published_count }));
+      // Unpublish — pull the week back to drafts; staff stop seeing it again.
+      const unForbid = await fetch(base + '/api/schedule/unpublish', { method: 'POST', headers: H(emp.token), body: JSON.stringify({ location_id: loc1, week: farWk }) });
+      check('unpublish: a non-manager is blocked (403)', unForbid.status === 403, 'status=' + unForbid.status);
+      const un = await j(await fetch(base + '/api/schedule/unpublish', { method: 'POST', headers: H(mgr.token), body: JSON.stringify({ location_id: loc1, week: farWk }) }));
+      check('unpublish: manager pulls the week back', un.success === true && un.unpublished === 1, JSON.stringify(un));
+      const emPulled = await j(await fetch(base + `/api/schedule/my-week?week=${farWk}`, { headers: H(emp.token) }));
+      check('unpublish: staff no longer see the shift', !(emPulled.shifts || []).some(s => s.id === dRes.id), 'n=' + (emPulled.shifts || []).length);
+      const mw3 = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}&week=${farWk}`, { headers: H(mgr.token) }));
+      check('unpublish: it is a draft again (unpublished_count=1)', mw3.unpublished_count === 1 && mw3.published_count === 0, JSON.stringify({ u: mw3.unpublished_count, p: mw3.published_count }));
       await fetch(base + `/api/schedule/shifts/${dRes.id}`, { method: 'DELETE', headers: H(mgr.token) });
     }
 

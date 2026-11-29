@@ -3860,10 +3860,13 @@ async function renderLocSchedule() {
       ${anyFilter ? '<button class="btn sm ghost" id="fClear" title="Clear all filters">Clear</button>' : ''}
       <span class="sched-filter-total" title="Totals for the staff shown — hours and pay include paid leave (Paid Sick Leave + PTO); Unpaid Time Off is not counted">Showing <strong id="schShownCount">${shownStaff.length}</strong> of ${data.staff.length} · <strong>${totH.toFixed(2)} hrs</strong>${totLeave > 0 ? ` <span class="sched-leave-inc">(${totLeave.toFixed(2)} paid leave)</span>` : ''} · <strong>$${totPay.toFixed(2)}</strong></span>
     </div>
-    ${(canEdit && data.unpublished_count > 0) ? `<div class="sched-publish-bar">
+    ${canEdit ? (data.unpublished_count > 0 ? `<div class="sched-publish-bar">
       <span>📝 <strong>${data.unpublished_count}</strong> unpublished ${data.unpublished_count === 1 ? 'shift' : 'shifts'} this week — staff can't see ${data.unpublished_count === 1 ? 'it' : 'them'} until you publish.</span>
       <button class="btn sm" id="wkPublish">📣 Publish schedule</button>
-    </div>` : ''}
+    </div>` : (data.published_count > 0 ? `<div class="sched-publish-bar published">
+      <span>✅ Published — staff can see this week's schedule.</span>
+      <button class="btn sm ghost" id="wkUnpublish" title="Pull this week back to drafts so staff stop seeing it">Unpublish</button>
+    </div>` : '')) : ''}
     </div>
     ${timeOffPanel}
     <div class="table-wrap sched-wrap"><table class="sched-table"><thead><tr>
@@ -3934,6 +3937,15 @@ async function renderLocSchedule() {
     try {
       const r = await api('/schedule/publish', { method: 'POST', body: JSON.stringify({ location_id: data.location.id, week: data.week_start }) });
       toast(r.published ? `Published — ${r.published} shift${r.published === 1 ? '' : 's'} posted to ${r.staff} staff member${r.staff === 1 ? '' : 's'}.` : 'Nothing to publish — already up to date.');
+      renderLocSchedule();
+    } catch (e) { toast(e.message, true); }
+  };
+  // Unpublish — pull this week back to drafts so staff stop seeing it (to rework a posted week).
+  if (canEdit && $('wkUnpublish')) $('wkUnpublish').onclick = async () => {
+    if (!confirm(`Unpublish this week's schedule?\n\nIts shifts become drafts again and disappear from staff's My Schedule until you publish again. Staff aren't notified.`)) return;
+    try {
+      const r = await api('/schedule/unpublish', { method: 'POST', body: JSON.stringify({ location_id: data.location.id, week: data.week_start }) });
+      toast(`Pulled back — ${r.unpublished} shift${r.unpublished === 1 ? '' : 's'} returned to draft.`);
       renderLocSchedule();
     } catch (e) { toast(e.message, true); }
   };

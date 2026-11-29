@@ -679,9 +679,10 @@ router.get('/week', requireRole(ROLES.MANAGE), (req, res) => {
     const ph = staff.map(() => '?').join(',');
     for (const r of db.prepare(`SELECT user_id, seen_at FROM schedule_views WHERE week_start=? AND user_id IN (${ph})`).all(ws, ...staff.map(s => s.id))) seenBy[r.user_id] = r.seen_at;
   }
-  // How many of this location-week's shifts are still drafts (unpublished) — drives the
-  // "N unpublished shifts · Publish" banner on the manager grid.
+  // Draft vs live counts for this location-week — drive the grid's "N unpublished · Publish"
+  // banner and, once everything is live, the "Published · Unpublish" line.
   const unpublished = db.prepare(`SELECT COUNT(*) c FROM shifts WHERE location_id=? AND shift_date BETWEEN ? AND ? AND published=0`).get(locId, ws, addDays(ws, 6)).c;
+  const publishedWork = db.prepare(`SELECT COUNT(*) c FROM shifts WHERE location_id=? AND shift_date BETWEEN ? AND ? AND kind='work' AND published=1`).get(locId, ws, addDays(ws, 6)).c;
   res.json({
     location: loc,
     week_start: ws,
@@ -689,6 +690,7 @@ router.get('/week', requireRole(ROLES.MANAGE), (req, res) => {
     today: localDate(loc.timezone || DEFAULT_TZ), // location-local "today" for the grid highlight
     timezone: loc.timezone || DEFAULT_TZ,
     unpublished_count: unpublished,
+    published_count: publishedWork,
     staff: staff.map(s => {
       const shifts = byUser[s.id] || [];
       const lastChange = shifts.reduce((mx, x) => { const ts = x.updated_at || x.created_at; return ts && ts > mx ? ts : mx; }, '');
@@ -719,6 +721,21 @@ router.post('/publish', requireRole(ROLES.MANAGE), (req, res) => {
   for (const uid of users) { try { notify(req.user.id, uid, 'Schedule posted', `Your schedule for ${label} at ${locName} is now posted — check My Schedule.`); } catch { /* best-effort */ } }
   auditLog(req, 'schedule_publish', 'location', locId, { week: ws, shifts: drafts.length, staff: users.length });
   res.json({ success: true, published: drafts.length, staff: users.length });
+});
+
+// Unpublish a location-week — pull it back to drafts so staff stop seeing it (a manager wants to
+// rework an already-posted week). Flips published WORK shifts back to 0; approved LEAVE stays
+// visible. Silent — no staff notice (the manager is retracting, and will republish). The grid
+// then shows those shifts as drafts again with the Publish banner.
+router.post('/unpublish', requireRole(ROLES.MANAGE), (req, res) => {
+  const locId = parseInt(req.body.location_id, 10);
+  if (!locId) return res.status(400).json({ error: 'location_id is required.' });
+  if (!ownsLocation(req, locId)) return res.status(403).json({ error: 'Not your location.' });
+  const ws = weekStart(req.body.week);
+  const we = addDays(ws, 6);
+  const r = db.prepare(`UPDATE shifts SET published=0, updated_at=datetime('now') WHERE location_id=? AND shift_date BETWEEN ? AND ? AND kind='work' AND published=1`).run(locId, ws, we);
+  auditLog(req, 'schedule_unpublish', 'location', locId, { week: ws, shifts: r.changes });
+  res.json({ success: true, unpublished: r.changes });
 });
 
 // Month view — a per-day roll-up for the calendar (how many staff are scheduled
