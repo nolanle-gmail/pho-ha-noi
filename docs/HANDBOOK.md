@@ -372,6 +372,17 @@ the Staff column** (columns `2.7fr / 2.6fr / 1.5fr / 1.2fr` for Staff / In-Out-B
 **full staff names display without truncation** in the normal 1–2-column layout (long names still ellipsize
 only in the rare 4-column high-density fallback).
 
+**LATE and a missed break now blink (2026-11-29).** Two things a manager must not miss are given a hard
+opacity **blink** (a ~1 s pulse, not just a steady colour). (1) When someone is **scheduled but still not
+clocked in** past their start (`status=not_in` and past `LATE_GRACE_MIN`), the In cell's red **LATE** pill
+now **pulses until they clock in** — the moment they punch in it switches to their green **In** time and the
+blink stops. (2) When a staffer is on the clock and a **scheduled break went past its grace and was never
+taken** (`break_missed`), that break's time chip turns solid red and **blinks** (an upcoming break stays a
+plain chip, so only the actually-missed slot draws the eye). Front-end only — a new `@keyframes blink`
+driving `.iochip.in.late.blink` and a new `.bchip.missed`; no backend or data change. `shiftboard.html` is
+served **network-first** (not in the service-worker shell), so the boards pick it up on their next ~8 s
+refresh with no cache-version bump.
+
 **Seated guests drop off the waitlist board (2026-10-06).** The waitlist lives in the Waitlist app's
 own DB; a seat on the Management side (floor plan, Table Map, or the visit lifecycle) couldn't touch
 it, so a guest seated anywhere other than the Front Desk "Seat" button (whose JS fires a companion
