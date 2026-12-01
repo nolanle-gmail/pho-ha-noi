@@ -1,6 +1,6 @@
 # Phở Hà Nội — Platform Handbook
 
-_Last updated: November 29, 2026_
+_Last updated: November 30, 2026_
 
 One reference for the whole system: how the apps fit together, the full back-end
 database design, the day-to-day workflows, and a role-by-role guide you can hand
@@ -382,6 +382,31 @@ plain chip, so only the actually-missed slot draws the eye). Front-end only — 
 driving `.iochip.in.late.blink` and a new `.bchip.missed`; no backend or data change. `shiftboard.html` is
 served **network-first** (not in the service-worker shell), so the boards pick it up on their next ~8 s
 refresh with no cache-version bump.
+
+**Shift Board speaks, and can show only the people with issues (2026-11-30).** Two options on the Shift
+Board TV header, both per-screen (remembered in that TV's storage, so each store sets its own). (1) A 🔊
+**voice-reminder** menu: a master on/off plus independent **Break coming up** and **Task coming up**
+toggles. When on, a back-office or break-room TV reads the staff member's **name aloud** over its speaker
+as a break or timed task approaches, so nobody has to be watching — built on the browser's Web Speech API
+(no audio files), a **female** English voice, each moment spoken once. Off by default (sound on a shared
+screen is disruptive) and gated behind a tap, since browsers only allow speech after a user gesture.
+(2) A 👥 **All** / ⚠ **Issues** display toggle. "Issues only" shows **only the staff who need attention
+right now**, so the board starts **empty each morning** and fills in as things happen: **late** (the LATE
+pill blinking), a 10-min **reminder after a late clock-in**, a **break coming up** (from ~10 min before)
+and **during** the break, ~10 min **after a long break**, and a **missed break** flashing for ~10 min —
+everyone on time is hidden. The server decides who qualifies: `GET /api/shiftboard/board` now returns
+`show_on_issues` and `missed_now` per staffer plus a `summary.issues` count (the linger windows are
+env-tunable — `SB_LATE_LINGER_MIN`, `SB_LONGBREAK_LINGER_MIN`, `SB_MISSED_LINGER_MIN`, all default 10).
+Default stays **All staff**, so existing boards are unchanged until a screen is switched. Front-end lives in
+`public/shiftboard.html` (network-first, no cache bump); the flags are in `routes/shiftboard.js`.
+
+**No-shows get their own report, with the schedule (2026-11-30).** Beyond the Attendance roll-up,
+**Reports → No-shows** is a dedicated list of staff who had a **scheduled work shift but never clocked in**
+— each incident carries the **actual schedule** it broke (date, shift start/end, scheduled minutes, and the
+positions from that shift), with a per-staff roll-up and an hours-missed total, plus CSV export. The
+timesheet already pays a no-show **zero hours** (it filters on `worked_minutes IS NOT NULL`), so this is the
+accountability record the timesheet deliberately leaves out. `GET /api/reports/no-shows` (`routes/reports.js`,
+`requireRole` reports), reading the durable `no_shows` table.
 
 **Seated guests drop off the waitlist board (2026-10-06).** The waitlist lives in the Waitlist app's
 own DB; a seat on the Management side (floor plan, Table Map, or the visit lifecycle) couldn't touch
