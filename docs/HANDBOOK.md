@@ -385,11 +385,14 @@ refresh with no cache-version bump.
 
 **Shift Board speaks, and can show only the people with issues (2026-11-30).** Two options on the Shift
 Board TV header, both per-screen (remembered in that TV's storage, so each store sets its own). (1) A 🔊
-**voice-reminder** menu: a master on/off plus independent **Break coming up** and **Task coming up**
-toggles. When on, a back-office or break-room TV reads the staff member's **name aloud** over its speaker
-as a break or timed task approaches, so nobody has to be watching — built on the browser's Web Speech API
-(no audio files), a **female** English voice, each moment spoken once. Off by default (sound on a shared
-screen is disruptive) and gated behind a tap, since browsers only allow speech after a user gesture.
+**voice-reminder** menu: a master on/off plus independent **Break coming up**, **Break ran over** and
+**Task coming up** toggles. When on, a back-office or break-room TV reads the staff member's **name aloud**
+over its speaker as a break or timed task approaches — or when someone is still on an over-limit break
+(**"…your break has run over by N minutes. Please clock back in."**, driven by the live `break_over_now`,
+spoken once and cleared when they clock back in) — so nobody has to be watching. Built on the browser's Web
+Speech API (no audio files), a **female** English voice, each moment spoken once. Off by default (sound on a
+shared screen is disruptive) and gated behind a tap, since browsers only allow speech after a user gesture.
+("Break ran over" re-added as a third option 2026-12-01.)
 (2) A 👥 **All** / ⚠ **Issues** display toggle. "Issues only" shows **only the staff who need attention
 right now**, so the board starts **empty each morning** and fills in as things happen: **late** (the LATE
 pill blinking), a 10-min **reminder after a late clock-in**, a **break coming up** (from ~10 min before)

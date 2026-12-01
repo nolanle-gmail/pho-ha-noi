@@ -194,6 +194,7 @@
     <label class="snd-row"><input type="checkbox" id="sndOn"> 🔊 Voice reminders</label>
     <hr>
     <label class="snd-row snd-sub"><input type="checkbox" id="sndBreak"> 🔔 Break coming up</label>
+    <label class="snd-row snd-sub"><input type="checkbox" id="sndOver"> ⏰ Break ran over</label>
     <label class="snd-row snd-sub"><input type="checkbox" id="sndTask"> 📋 Task coming up</label>
     <div class="snd-hint">Reads the staff member's name aloud over this screen's speaker.</div>
   </div>
@@ -233,11 +234,12 @@ $('full').onclick = () => { const el = document.documentElement; if (!document.f
 // the staff member's NAME over the speaker when a break or a timed task is coming up. Off by default
 // (sound on a shared screen is disruptive) and gated behind a tap, since browsers only allow speech
 // after a user gesture. The 🔊 header button opens a small menu: a master on/off plus an independent
-// on/off for "Break coming up" and "Task coming up". Each moment is spoken ONCE. Uses the built-in
-// Web Speech API — no audio files, nothing to install.
-let soundOn = false, sayBreak = true, sayTask = true, armed = false;
+// on/off for "Break coming up", "Break ran over" and "Task coming up". Each moment is spoken ONCE.
+// Uses the built-in Web Speech API — no audio files, nothing to install.
+let soundOn = false, sayBreak = true, sayOver = true, sayTask = true, armed = false;
 try { soundOn = localStorage.getItem('phn_sb_sound') === '1'; } catch {}
 try { const v = localStorage.getItem('phn_sb_say_break'); sayBreak = v === null ? true : v === '1'; } catch {}
+try { const v = localStorage.getItem('phn_sb_say_over'); sayOver = v === null ? true : v === '1'; } catch {}
 try { const v = localStorage.getItem('phn_sb_say_task'); sayTask = v === null ? true : v === '1'; } catch {}
 const canSpeak = () => 'speechSynthesis' in window;
 // Pick a FEMALE English voice. The Web Speech API has no reliable gender field and the default is
@@ -269,9 +271,10 @@ function speak(text) {
 }
 function renderSoundBtn() { const b = $('snd'); if (b) { b.textContent = soundOn ? '🔊' : '🔇'; b.title = 'Voice reminders' + (soundOn ? ' — on' : ' — off'); } }
 function syncSndMenu() {
-  const on = $('sndOn'), b = $('sndBreak'), t = $('sndTask'); if (!on) return;
-  on.checked = soundOn; b.checked = sayBreak; t.checked = sayTask;
+  const on = $('sndOn'), b = $('sndBreak'), o = $('sndOver'), t = $('sndTask'); if (!on) return;
+  on.checked = soundOn; b.checked = sayBreak; o.checked = sayOver; t.checked = sayTask;
   b.closest('.snd-row').classList.toggle('dis', !soundOn);
+  o.closest('.snd-row').classList.toggle('dis', !soundOn);
   t.closest('.snd-row').classList.toggle('dis', !soundOn);
 }
 // Seed the "already said" set from the CURRENT board so turning sound on doesn't replay a backlog of
@@ -280,6 +283,7 @@ function primeSpoken() {
   const d = lastData; if (!d) return;
   for (const s of (d.staff || [])) {
     if (s.break_soon_min != null) spokenKeys.add(d.date + ':' + s.user_id + ':soon');
+    if (s.on_break && s.break_over_now > 0) spokenKeys.add(d.date + ':' + s.user_id + ':over');
     if (s.task_soon) { const t = (s.tasks || []).find(x => x.soon) || {}; spokenKeys.add(d.date + ':' + s.user_id + ':task:' + (t.code || '')); }
   }
 }
@@ -302,6 +306,7 @@ $('sndOn').onchange = () => {
   if (soundOn) { arm(); primeSpoken(); speak('Voice reminders on'); }
 };
 $('sndBreak').onchange = () => { sayBreak = $('sndBreak').checked; try { localStorage.setItem('phn_sb_say_break', sayBreak ? '1' : '0'); } catch {} };
+$('sndOver').onchange = () => { sayOver = $('sndOver').checked; try { localStorage.setItem('phn_sb_say_over', sayOver ? '1' : '0'); } catch {} };
 $('sndTask').onchange = () => { sayTask = $('sndTask').checked; try { localStorage.setItem('phn_sb_say_task', sayTask ? '1' : '0'); } catch {} };
 // After a reload the toggle stays on, but the browser needs a fresh gesture to allow audio — arm on the first tap.
 document.addEventListener('pointerdown', () => { if (soundOn) arm(); }, { once: true });
@@ -333,6 +338,11 @@ function announce(staff, date) {
     if (s.break_soon_min != null && !s.on_break) {
       if (sayBreak && !spokenKeys.has(soonK)) { spokenKeys.add(soonK); speak(`${s.name}, your break is coming up${s.break_soon_min > 0 ? ` in ${s.break_soon_min} minute${s.break_soon_min === 1 ? '' : 's'}` : ' now'}.`); }
     } else spokenKeys.delete(soonK);
+    // Break ran over — spoken while the person is still on an over-limit break; clears when they clock back in.
+    const overK = date + ':' + s.user_id + ':over';
+    if (s.on_break && s.break_over_now > 0) {
+      if (sayOver && !spokenKeys.has(overK)) { spokenKeys.add(overK); speak(`${s.name}, your break has run over by ${s.break_over_now} minute${s.break_over_now === 1 ? '' : 's'}. Please clock back in.`); }
+    } else spokenKeys.delete(overK);
     // Task coming up (the imminent timed day-task).
     if (sayTask && s.task_soon) {
       const t = (s.tasks || []).find(x => x.soon) || {};
