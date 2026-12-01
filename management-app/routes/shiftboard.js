@@ -20,6 +20,10 @@ const BREAK_DUE_AFTER_MIN = parseInt(process.env.BREAK_DUE_AFTER_MIN || '', 10) 
 const TASK_SOON_LEAD_MIN = parseInt(process.env.TASK_SOON_LEAD_MIN || '', 10) || 5;       // flash the row this many min before a timed task's start (until started/missed)
 const TASK_MISS_GRACE_MIN = parseInt(process.env.TASK_MISS_GRACE_MIN || '', 10) || 15;    // overdue this long & still not started → "missed task" (flash stops, a dot shows instead)
 const OUT_GRACE_MIN = parseInt(process.env.OUT_GRACE_MIN || '', 10) || 20;                 // still clocked in this long past shift end → "forgot to clock out" (Out cell turns red)
+// "Issues only" display mode — how long a RESOLVED issue lingers on the board as a reminder before it clears.
+const LATE_LINGER_MIN = parseInt(process.env.SB_LATE_LINGER_MIN || '', 10) || 10;          // a late staffer who has now clocked in stays up this long
+const LONGBREAK_LINGER_MIN = parseInt(process.env.SB_LONGBREAK_LINGER_MIN || '', 10) || 10; // a staffer back from an over-limit break stays up this long
+const MISSED_LINGER_MIN = parseInt(process.env.SB_MISSED_LINGER_MIN || '', 10) || 10;      // a missed break flashes this long after it's detected, then clears
 
 // Light per-IP abuse guard (a TV polls on a timer; allow generous headroom).
 const rate = new Map();
@@ -113,7 +117,7 @@ router.get('/board', (req, res) => {
     let status = 'not_in';
     let clock_in = null, clock_out = null, worked_min = 0, late_min = 0;
     let on_break = false, break_elapsed_min = 0, break_over_now = 0, break_start = null;
-    let breaks_taken = 0, break_total_min = 0, break_over_total = 0;
+    let breaks_taken = 0, break_total_min = 0, break_over_total = 0, longBreakReturnMin = null;
     const breaks = [];   // completed breaks: { at:'HH:MM', minutes, over }
     const flags = [];
 
@@ -133,6 +137,7 @@ router.get('/board', (req, res) => {
         if (b.break_in_at) {
           breaks_taken++; break_total_min += (b.minutes || 0); break_over_total += (b.over_limit_min || 0);
           breaks.push({ at: toLocalHHMM(b.break_out_at), minutes: b.minutes || 0, over: b.over_limit_min || 0 });
+          if ((b.over_limit_min || 0) > 0) { const rm = localMinOfDay(tz, new Date(b.break_in_at)); if (longBreakReturnMin == null || rm > longBreakReturnMin) longBreakReturnMin = rm; }
         } else {
           on_break = true; status = 'on_break';
           break_start = toLocalHHMM(b.break_out_at);
@@ -180,10 +185,34 @@ router.get('/board', (req, res) => {
     const forgot_out = status === 'in' && startMin != null && endMin != null
       && endMin >= startMin && (nowMin - endMin) > OUT_GRACE_MIN;
 
+    // ── "Issues only" display window ──────────────────────────────────────────
+    // The board can be set to show ONLY staff who need attention right now (hiding everyone on time).
+    // A staffer shows while any condition below holds; the "linger" windows keep a RESOLVED issue up
+    // for ~10 min as a reminder, then it clears on its own.
+    const clockInMin = clock_in != null ? hhmmToMin(clock_in) : null;
+    const since = (m) => (m != null ? nowMin - m : null);                 // minutes since a time-of-day
+    const inWindow = (m, win) => { const d2 = since(m); return d2 != null && d2 >= 0 && d2 <= win; };
+    const late_linger = late_min > 0 && status === 'in' && inWindow(clockInMin, LATE_LINGER_MIN);   // late but now clocked in
+    const long_break_linger = inWindow(longBreakReturnMin, LONGBREAK_LINGER_MIN);                   // back from an over-limit break
+    // Missed break: flash from the moment it's detected (scheduled + grace) for MISSED_LINGER_MIN.
+    let missed_now = false;
+    if (break_missed) {
+      const overdue = schedMins.filter(m => nowMin - m > BREAK_MISS_GRACE_MIN).sort((a, b) => a - b);
+      const uncovered = overdue.slice(breaks_taken);                      // not covered by breaks actually taken
+      if (uncovered.length) missed_now = inWindow(uncovered[uncovered.length - 1] + BREAK_MISS_GRACE_MIN, MISSED_LINGER_MIN);
+    }
+    const show_on_issues =
+      (status === 'not_in' && late_min > 0)   // scheduled, late, still not in → LATE blink
+      || late_linger                           // late but arrived → 10-min reminder
+      || break_soon_min != null                // break coming up (≤10 min before)
+      || on_break                              // on break (incl. an over-limit break, which flashes)
+      || long_break_linger                     // back from a long break → 10 min
+      || missed_now;                           // missed break → flash 10 min then clear
+
     // Today's day-tasks for this person: code + scheduled start + progress. A timed task that isn't
     // started/done yet drives the "task soon" row flash from TASK_SOON_LEAD_MIN before its start time,
     // and keeps flashing past the start until they Start it (never while they've clocked out for the day).
-    let task_soon_at = null, task_soon_code = null, task_missed = false;
+    let task_soon_at = null, task_soon_code = null, task_soon_name = null, task_missed = false;
     const taskList = tasksStmt.all(loc.id, date, p.user_id).map(t => {
       const tmin = t.task_time ? hhmmToMin(hhmm(t.task_time)) : null;
       const started = !!t.started_at, done = !!t.done;
@@ -195,9 +224,9 @@ router.get('/board', (req, res) => {
         && nowMin >= (tmin - TASK_SOON_LEAD_MIN) && overdue < TASK_MISS_GRACE_MIN;
       // Missed = still not started/done once overdue past the grace (a persistent record, even after clock-out).
       const missed = tmin != null && !started && !done && overdue >= TASK_MISS_GRACE_MIN;
-      if (soon && (task_soon_at == null || tmin < task_soon_at)) { task_soon_at = tmin; task_soon_code = t.code; }
+      if (soon && (task_soon_at == null || tmin < task_soon_at)) { task_soon_at = tmin; task_soon_code = t.code; task_soon_name = t.name || null; }
       if (missed) task_missed = true;
-      return { code: t.code, time: t.task_time ? hhmm(t.task_time) : null, started, done, soon, missed };
+      return { code: t.code, name: t.name || null, time: t.task_time ? hhmm(t.task_time) : null, started, done, soon, missed };
     });
     const task_soon = task_soon_at != null;
     const task_soon_in = task_soon_at != null ? task_soon_at - nowMin : null; // ≤0 = due now / overdue to start
@@ -218,7 +247,8 @@ router.get('/board', (req, res) => {
       on_break, break_start, break_elapsed_min, break_over_now, forgot_out,
       breaks_taken, break_total_min, break_over_total, breaks,
       sched_breaks, next_break, break_soon_min, break_missed, break_due, long_break,
-      tasks: taskList, task_soon, task_soon_in, task_soon_code, task_missed,
+      show_on_issues, missed_now,
+      tasks: taskList, task_soon, task_soon_in, task_soon_code, task_soon_name, task_missed,
       flags,
       // Top severity for row tint / sort: 0 none, 1 blue, 2 amber, 3 red (a task about to start or missed sorts high).
       sev: (flags.some(f => f.sev === 'red') || task_soon || task_missed) ? 3 : flags.some(f => f.sev === 'amber') ? 2 : flags.some(f => f.sev === 'blue') ? 1 : 0,
@@ -235,6 +265,7 @@ router.get('/board', (req, res) => {
 
   const summary = {
     total: staff.length,
+    issues: staff.filter(s => s.show_on_issues).length,
     on_clock: staff.filter(s => s.status === 'in' || s.status === 'on_break').length,
     on_break: staff.filter(s => s.status === 'on_break').length,
     not_in: staff.filter(s => s.status === 'not_in').length,

@@ -36,6 +36,15 @@
   header .clock{ font-weight:800; font-size:1.1rem; font-variant-numeric:tabular-nums; }
   header .upd{ opacity:.82; font-size:.64rem; }
   header button{ background:rgba(255,255,255,.16); color:#fff; border:none; border-radius:10px; font:inherit; font-weight:800; font-size:1rem; padding:.24rem .5rem; cursor:pointer; }
+  /* Voice-reminder on/off menu (opened from the 🔊 header button). */
+  .snd-menu{ position:fixed; background:#fff; color:var(--ink); border-radius:12px; box-shadow:0 10px 30px rgba(0,0,0,.3); padding:.45rem; z-index:60; min-width:224px; }
+  .snd-menu .snd-row{ display:flex; align-items:center; gap:.55rem; padding:.44rem .55rem; border-radius:9px; cursor:pointer; font-weight:800; font-size:.95rem; white-space:nowrap; }
+  .snd-menu .snd-row:hover{ background:var(--paper); }
+  .snd-menu .snd-row input{ width:1.15rem; height:1.15rem; accent-color:var(--brand); cursor:pointer; }
+  .snd-menu .snd-sub{ font-weight:700; font-size:.9rem; padding-left:1.25rem; }
+  .snd-menu .snd-sub.dis{ opacity:.4; pointer-events:none; }
+  .snd-menu hr{ border:none; border-top:1px solid var(--line); margin:.3rem .2rem; }
+  .snd-menu .snd-hint{ font-size:.72rem; color:var(--muted); font-weight:600; padding:.25rem .55rem .35rem; white-space:normal; line-height:1.3; }
 
   main{ flex:1 1 auto; display:flex; flex-direction:column; min-height:0; padding:.5rem .7rem .3rem; }
   /* Board = one or more columns side by side, so everyone fits on ONE screen (no page-flipping). */
@@ -67,6 +76,8 @@
   /* Purple = a timed day task is about to start (and still not started) — flashes until they Start it. */
   .trow.row-tasksoon{ background:var(--purple-bg); border-left-color:var(--purple); animation:flashPurple 1.25s ease-in-out infinite; }
   .trow.row-soon{ animation:flashAmber 1.25s ease-in-out infinite; }
+  /* Missed break — flashes for its ~10-min reminder window, then the row clears (issues view). */
+  .trow.row-missed{ animation:flashAmber 1.25s ease-in-out infinite; }
   .trow.row-longbreak{ animation:flashRed 1.25s ease-in-out infinite; }
   .trow.dim{ opacity:.62; }
   /* Staff cell: name on top, the scheduled shift hours as a small line underneath. */
@@ -176,7 +187,16 @@
   <div class="spacer"></div>
   <div class="legend" id="legend"></div>
   <div class="clockwrap"><div class="clock" id="clock">—</div><div class="upd" id="upd"></div></div>
+  <button id="mode" title="Display mode">👥 All</button>
+  <button id="snd" title="Voice reminders">🔇</button>
   <button id="full" title="Fullscreen">⛶</button>
+  <div class="snd-menu" id="sndMenu" hidden>
+    <label class="snd-row"><input type="checkbox" id="sndOn"> 🔊 Voice reminders</label>
+    <hr>
+    <label class="snd-row snd-sub"><input type="checkbox" id="sndBreak"> 🔔 Break coming up</label>
+    <label class="snd-row snd-sub"><input type="checkbox" id="sndTask"> 📋 Task coming up</label>
+    <div class="snd-hint">Reads the staff member's name aloud over this screen's speaker.</div>
+  </div>
 </header>
 <main id="main"><div class="note">Loading…</div></main>
 
@@ -207,6 +227,125 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 function tickClock() { $('clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
 setInterval(tickClock, 10000); tickClock();
 $('full').onclick = () => { const el = document.documentElement; if (!document.fullscreenElement) (el.requestFullscreen || el.webkitRequestFullscreen || (()=>{})).call(el); else document.exitFullscreen && document.exitFullscreen(); };
+
+// ── Spoken reminders ─────────────────────────────────────────────────────────
+// A back-office TV can call a reminder out LOUD so nobody has to be watching the screen — it reads
+// the staff member's NAME over the speaker when a break or a timed task is coming up. Off by default
+// (sound on a shared screen is disruptive) and gated behind a tap, since browsers only allow speech
+// after a user gesture. The 🔊 header button opens a small menu: a master on/off plus an independent
+// on/off for "Break coming up" and "Task coming up". Each moment is spoken ONCE. Uses the built-in
+// Web Speech API — no audio files, nothing to install.
+let soundOn = false, sayBreak = true, sayTask = true, armed = false;
+try { soundOn = localStorage.getItem('phn_sb_sound') === '1'; } catch {}
+try { const v = localStorage.getItem('phn_sb_say_break'); sayBreak = v === null ? true : v === '1'; } catch {}
+try { const v = localStorage.getItem('phn_sb_say_task'); sayTask = v === null ? true : v === '1'; } catch {}
+const canSpeak = () => 'speechSynthesis' in window;
+// Pick a FEMALE English voice. The Web Speech API has no reliable gender field and the default is
+// often male, so we match known female voice names across OSes (Samantha/Victoria on macOS, Zira/
+// Aria on Windows, "…Female" on Chrome, etc.). Voices load asynchronously, so we also re-pick on
+// 'voiceschanged'. Falls back to the first English voice, then the system default.
+let preferredVoice = null;
+const FEMALE_HINTS = ['female', 'samantha', 'victoria', 'zira', 'karen', 'moira', 'tessa', 'fiona', 'serena', 'allison', 'susan', 'linda', 'heather', 'catherine', 'jenny', 'aria', 'michelle', 'sonia', 'libby', 'google us english', 'google uk english female', 'microsoft zira'];
+function pickVoice() {
+  if (!canSpeak()) return;
+  const voices = speechSynthesis.getVoices() || [];
+  if (!voices.length) return;                               // not loaded yet — wait for voiceschanged
+  const en = voices.filter(v => /^en[-_]?/i.test(v.lang || ''));
+  const pool = en.length ? en : voices;
+  preferredVoice = pool.find(v => FEMALE_HINTS.some(h => (v.name || '').toLowerCase().includes(h))) || pool[0] || null;
+}
+if (canSpeak()) { pickVoice(); try { speechSynthesis.onvoiceschanged = pickVoice; } catch {} }
+// Unlock audio within a user gesture (a silent utterance); after this, later speak() calls are allowed.
+function arm() { if (armed || !canSpeak()) return; armed = true; try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch {} }
+function speak(text) {
+  if (!soundOn || !armed || !canSpeak()) return;
+  if (!preferredVoice) pickVoice();
+  try {
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 0.95; u.pitch = 1.05; u.volume = 1;
+    if (preferredVoice) { u.voice = preferredVoice; u.lang = preferredVoice.lang || 'en-US'; } else u.lang = 'en-US';
+    speechSynthesis.speak(u);
+  } catch {}
+}
+function renderSoundBtn() { const b = $('snd'); if (b) { b.textContent = soundOn ? '🔊' : '🔇'; b.title = 'Voice reminders' + (soundOn ? ' — on' : ' — off'); } }
+function syncSndMenu() {
+  const on = $('sndOn'), b = $('sndBreak'), t = $('sndTask'); if (!on) return;
+  on.checked = soundOn; b.checked = sayBreak; t.checked = sayTask;
+  b.closest('.snd-row').classList.toggle('dis', !soundOn);
+  t.closest('.snd-row').classList.toggle('dis', !soundOn);
+}
+// Seed the "already said" set from the CURRENT board so turning sound on doesn't replay a backlog of
+// names — only moments that happen AFTER you enable it are spoken.
+function primeSpoken() {
+  const d = lastData; if (!d) return;
+  for (const s of (d.staff || [])) {
+    if (s.break_soon_min != null) spokenKeys.add(d.date + ':' + s.user_id + ':soon');
+    if (s.task_soon) { const t = (s.tasks || []).find(x => x.soon) || {}; spokenKeys.add(d.date + ':' + s.user_id + ':task:' + (t.code || '')); }
+  }
+}
+function onSndDocDown(e) { const m = $('sndMenu'); if (m && !m.contains(e.target) && e.target !== $('snd')) openSndMenu(false); }
+function openSndMenu(open) {
+  const m = $('sndMenu'); if (!m) return;
+  if (open) {
+    const r = $('snd').getBoundingClientRect();
+    m.style.top = (r.bottom + 6) + 'px'; m.style.right = Math.max(8, window.innerWidth - r.right) + 'px';
+    m.hidden = false; syncSndMenu();
+    setTimeout(() => document.addEventListener('pointerdown', onSndDocDown), 0);
+  } else { m.hidden = true; document.removeEventListener('pointerdown', onSndDocDown); }
+}
+$('snd').onclick = () => openSndMenu($('sndMenu').hidden);
+$('sndOn').onchange = () => {
+  soundOn = $('sndOn').checked;
+  try { localStorage.setItem('phn_sb_sound', soundOn ? '1' : '0'); } catch {}
+  renderSoundBtn(); syncSndMenu();
+  try { speechSynthesis.cancel(); } catch {}
+  if (soundOn) { arm(); primeSpoken(); speak('Voice reminders on'); }
+};
+$('sndBreak').onchange = () => { sayBreak = $('sndBreak').checked; try { localStorage.setItem('phn_sb_say_break', sayBreak ? '1' : '0'); } catch {} };
+$('sndTask').onchange = () => { sayTask = $('sndTask').checked; try { localStorage.setItem('phn_sb_say_task', sayTask ? '1' : '0'); } catch {} };
+// After a reload the toggle stays on, but the browser needs a fresh gesture to allow audio — arm on the first tap.
+document.addEventListener('pointerdown', () => { if (soundOn) arm(); }, { once: true });
+renderSoundBtn();
+
+// ── Display mode ─────────────────────────────────────────────────────────────
+// "All staff" shows everyone scheduled (the classic board). "Issues only" shows ONLY the people who
+// need attention right now — late, break coming up, on break, back from a long break, or a missed
+// break — so at the start of the day the board is empty and fills in as issues arise. Per-screen
+// (remembered in this TV's storage), so each store can set its own TVs.
+let dispMode = 'all';
+try { dispMode = localStorage.getItem('phn_sb_mode') === 'issues' ? 'issues' : 'all'; } catch {}
+function renderModeBtn() {
+  const b = $('mode'); if (!b) return;
+  b.textContent = dispMode === 'issues' ? '⚠ Issues' : '👥 All';
+  b.title = dispMode === 'issues' ? 'Showing only staff who need attention — tap to show everyone' : 'Showing all scheduled staff — tap to show only issues';
+}
+$('mode').onclick = () => { dispMode = dispMode === 'issues' ? 'all' : 'issues'; try { localStorage.setItem('phn_sb_mode', dispMode); } catch {} renderModeBtn(); layout(); };
+renderModeBtn();
+
+// Speak each reminder once (on its rising edge). Break keys clear when the moment passes so a later
+// break announces again; task keys are per task code, so each distinct task is announced once.
+const spokenKeys = new Set();
+function announce(staff, date) {
+  if (!soundOn || !armed) return;
+  for (const s of (staff || [])) {
+    // Break coming up.
+    const soonK = date + ':' + s.user_id + ':soon';
+    if (s.break_soon_min != null && !s.on_break) {
+      if (sayBreak && !spokenKeys.has(soonK)) { spokenKeys.add(soonK); speak(`${s.name}, your break is coming up${s.break_soon_min > 0 ? ` in ${s.break_soon_min} minute${s.break_soon_min === 1 ? '' : 's'}` : ' now'}.`); }
+    } else spokenKeys.delete(soonK);
+    // Task coming up (the imminent timed day-task).
+    if (sayTask && s.task_soon) {
+      const t = (s.tasks || []).find(x => x.soon) || {};
+      const taskK = date + ':' + s.user_id + ':task:' + (t.code || '');
+      if (!spokenKeys.has(taskK)) {
+        spokenKeys.add(taskK);
+        const nm = s.task_soon_name || t.name || t.code || 'a task';
+        const inMin = s.task_soon_in;
+        speak(`${s.name}, your task, ${nm}, is coming up${inMin != null && inMin > 0 ? ` in ${inMin} minute${inMin === 1 ? '' : 's'}` : ' now'}.`);
+      }
+    }
+  }
+}
 
 // ── Bare /shiftboard: pick a store ──────────────────────────────────────────
 async function pickStore() {
@@ -309,6 +448,7 @@ function rowHtml(s) {
   //   amber flash = a scheduled break is within ~10 min (stops when they take it)
   //   blue / amber (steady) = on a break within the limit / earned a rest break
   const stateClass = s.break_over_now > 0 ? 'row-longbreak'
+    : s.missed_now ? 'row-missed'
     : s.task_soon ? 'row-tasksoon'
     : s.break_soon_min != null ? 'row-soon'
     : s.on_break ? 'row-break'
@@ -361,7 +501,9 @@ function colHeader() {
 // MAX_COLS columns can't hold everyone at a readable row height.)
 function layout() {
   const d = lastData; if (!d) return;
-  const staff = d.staff || [];
+  const allStaff = d.staff || [];
+  // "Issues only" mode hides everyone who's on time and fine (the server flags who needs attention).
+  const staff = dispMode === 'issues' ? allStaff.filter(s => s.show_on_issues) : allStaff;
   $('main').innerHTML = `<div class="board" id="board"></div>
     <footer><div class="foot-legend">
         <span><span class="iochip in leg-pill">In</span> / <span class="iochip out leg-pill">Out</span> clock pills</span>
@@ -376,7 +518,9 @@ function layout() {
       </div><div class="pager" id="pager"></div></footer>`;
   const board = $('board');
   if (!staff.length) {
-    board.innerHTML = '<div class="note"><h2>No one scheduled today</h2>Nobody is on the schedule for this location today.</div>';
+    board.innerHTML = (dispMode === 'issues' && allStaff.length)
+      ? '<div class="note"><h2>✓ All clear</h2>Everyone on the schedule is on time — no breaks due and no issues right now.</div>'
+      : '<div class="note"><h2>No one scheduled today</h2>Nobody is on the schedule for this location today.</div>';
     pages = 1; const pg0 = $('pager'); if (pg0) pg0.textContent = ''; return;
   }
   // Measure the rows area of one full-height column (its header already subtracted).
@@ -424,6 +568,7 @@ function render(d) {
   NOWMIN = d.now_min || 0;
   renderChrome(d);
   layout();
+  announce(d.staff, d.date);
 }
 
 async function load() {
