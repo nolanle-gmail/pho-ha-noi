@@ -1568,6 +1568,12 @@ const check = (name, ok, detail = '') => {
     check('gsheet export is gated off without credentials (501)', r.status === 501, 'status=' + r.status);
     const repAn = await j(await fetch(base + '/api/reports/analytics', { headers: H(token) }));
     check('analytics report', repAn.revenue > 0 && repAn.food_cost_pct > 0 && repAn.labor_cost_pct != null && repAn.revenue_trend.length >= 25, JSON.stringify({ f: repAn.food_cost_pct, l: repAn.labor_cost_pct }));
+    // No-shows report: ok shape with per-staff rollup + per-incident schedule, hours-missed total.
+    const repNs = await j(await fetch(base + '/api/reports/no-shows', { headers: H(token) }));
+    check('no-shows report shape', Array.isArray(repNs.incidents) && Array.isArray(repNs.by_staff)
+      && repNs.totals && typeof repNs.totals.no_shows === 'number' && typeof repNs.totals.scheduled_minutes === 'number'
+      && repNs.incidents.every(i => 'start_time' in i && 'scheduled_minutes' in i && Array.isArray(i.positions)),
+      JSON.stringify({ n: repNs.totals && repNs.totals.no_shows, staff: repNs.by_staff.length }));
 
     // manager scoped to their location; employee blocked
     const mgrSales = await j(await fetch(base + '/api/reports/sales', { headers: H(mgr.token) }));

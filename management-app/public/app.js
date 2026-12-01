@@ -6632,7 +6632,7 @@ async function renderCosting() {
 }
 
 // ── Reports module (horizontal tabs) ───────────────────────────────────────
-const REPORT_TABS = [['inventory', 'Items'], ['sales', 'Sales'], ['analytics', 'Analytics'], ['timesheets', 'Timesheets'], ['shiftdetail', 'Shift Detail'], ['payments', 'Payments'], ['attendance', 'Attendance'], ['breaks', 'Breaks'], ['conflicts', 'Conflicts'], ['hoursack', 'Acknowledgments'], ['waitlist', 'Waitlist']];
+const REPORT_TABS = [['inventory', 'Items'], ['sales', 'Sales'], ['analytics', 'Analytics'], ['timesheets', 'Timesheets'], ['shiftdetail', 'Shift Detail'], ['payments', 'Payments'], ['attendance', 'Attendance'], ['noshows', 'No-shows'], ['breaks', 'Breaks'], ['conflicts', 'Conflicts'], ['hoursack', 'Acknowledgments'], ['waitlist', 'Waitlist']];
 const reportFilter = { loc: '', start: daysAgoISO(29), end: daysAgoISO(0) };
 function daysAgoISO(n) { return new Date(Date.now() - n * 86400000).toISOString().slice(0, 10); }
 
@@ -6644,7 +6644,7 @@ function renderReportTabs() {
 }
 function renderReportModule() {
   $('view').innerHTML = '<div class="empty">Loading…</div>';
-  ({ inventory: renderRepItems, sales: renderRepSales, analytics: renderRepAnalytics, timesheets: renderRepTimesheets, shiftdetail: renderRepShiftDetail, payments: renderRepPayments, attendance: renderRepAttendance, breaks: renderRepBreaks, conflicts: renderRepConflicts, hoursack: renderRepAck, waitlist: renderRepWaitlist }[S.reportTab])();
+  ({ inventory: renderRepItems, sales: renderRepSales, analytics: renderRepAnalytics, timesheets: renderRepTimesheets, shiftdetail: renderRepShiftDetail, payments: renderRepPayments, attendance: renderRepAttendance, noshows: renderRepNoShows, breaks: renderRepBreaks, conflicts: renderRepConflicts, hoursack: renderRepAck, waitlist: renderRepWaitlist }[S.reportTab])();
 }
 const shortLoc = (s) => (s || '').replace('Pho Ha Noi — ', '');
 // Public full-screen Shift Board TV URL for a location (slug derived from its name,
@@ -7088,6 +7088,66 @@ function exportAttendance(d, locName, kind) {
     downloadBlob(html, fname, 'application/vnd.ms-excel');
   }
   toast(`Exported ${d.incidents.length} incident(s) · ${kind.toUpperCase()}`);
+}
+
+// ── No-shows report: scheduled but never came to work, shown WITH the actual shift they
+// were scheduled for (date, scheduled start–end, scheduled hours, position). No hours counted.
+async function renderRepNoShows() {
+  let d; try { d = await api('/reports/no-shows' + reportQuery(true)); }
+  catch (e) { $('view').innerHTML = `${reportFilters(true)}<div class="empty">${esc(e.message)}</div>`; wireReportFilters(true); return; }
+  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : 'All locations';
+  const T = d.totals;
+  const sched = (i) => i.start_time ? `<span class="mono" style="font-size:.85rem">${esc(to12h(i.start_time))}–${esc(to12h(i.end_time || i.start_time))}</span>` : '<span style="color:var(--muted)">—</span>';
+  const pos = (i) => (i.positions && i.positions.length) ? esc(i.positions.join(', ')) : '<span style="color:var(--muted)">—</span>';
+  $('view').innerHTML = `${reportFilters(true)}
+    <div class="filters" style="align-items:flex-end">
+      <button class="btn" id="nsRun">▶ Run report</button>
+      <button class="btn ghost" id="nsCsv" ${d.incidents.length ? '' : 'disabled'}>⬇ CSV</button>
+      <button class="btn ghost" id="nsXls" ${d.incidents.length ? '' : 'disabled'}>⬇ Excel</button>
+      <span class="sub" style="color:var(--muted);align-self:center">${esc(locName)} · ${esc(d.start)} → ${esc(d.end)}</span>
+    </div>
+    <p class="sub" style="margin:.1rem 0 .7rem;color:var(--muted)">Staff who were <strong>scheduled but never clocked in</strong> — shown with the shift they were scheduled for (date, hours and position). <strong>No hours are counted</strong> for a no-show; this is the accountability record. Recorded automatically once a scheduled shift's window fully passes with no clock-in.</p>
+    <div class="kpis">
+      <div class="card"><div class="label">No-shows</div><div class="value ${T.no_shows ? 'bad' : ''}">${T.no_shows}</div></div>
+      <div class="card"><div class="label">Staff affected</div><div class="value">${T.staff_affected}</div></div>
+      <div class="card"><div class="label">Scheduled hours missed</div><div class="value">${fmtDur(T.scheduled_minutes)}</div></div>
+    </div>
+    <div class="section"><h3>By staff</h3>
+      <div class="table-wrap"><table><thead><tr><th>Staff</th><th>Code</th><th>Role</th><th>Location</th><th class="num">No-shows</th><th class="num">Scheduled hrs missed</th></tr></thead><tbody>
+        ${d.by_staff.length ? d.by_staff.map(s => `<tr><td><strong>${esc(s.name)}</strong></td><td class="mono">${esc(s.employee_code || '—')}</td><td><span class="badge ${ROLE_CHIP[s.role] || 'gray'}">${esc(roleLabel(s.role))}</span></td><td>${esc(shortLoc(s.location) || '—')}</td><td class="num ${s.no_shows ? 'warn' : ''}"><strong>${s.no_shows}</strong></td><td class="num">${fmtDur(s.scheduled_minutes)}</td></tr>`).join('') : '<tr><td colspan="6" class="empty">No no-shows in this range. 🎉</td></tr>'}
+      </tbody></table></div></div>
+    <div class="section"><h3>Every no-show</h3>
+      <div class="table-wrap"><table><thead><tr><th>Date</th><th>Staff</th><th>Location</th><th>Scheduled shift</th><th class="num">Scheduled hrs</th><th>Position</th></tr></thead><tbody>
+        ${d.incidents.length ? d.incidents.map(i => `<tr class="tc-unscheduled"><td>${esc(fmtDay(i.work_date))}</td><td><strong>${esc(i.name)}</strong> <span class="mono" style="color:var(--muted);font-size:.75rem">${esc(i.employee_code || '')}</span></td><td>${esc(shortLoc(i.location) || '—')}</td><td>${sched(i)}</td><td class="num">${i.scheduled_minutes ? fmtDur(i.scheduled_minutes) : '—'}</td><td>${pos(i)}</td></tr>`).join('') : '<tr><td colspan="6" class="empty">No no-shows in this range. 🎉</td></tr>'}
+      </tbody></table></div></div>`;
+  wireReportFilters(true);
+  $('nsRun').onclick = renderRepNoShows;
+  $('nsCsv').onclick = () => exportNoShows(d, locName, 'csv');
+  $('nsXls').onclick = () => exportNoShows(d, locName, 'xls');
+}
+
+// CSV / Excel export of the no-shows report (one row per missed shift, with its schedule).
+function exportNoShows(d, locName, kind) {
+  const cols = ['Date', 'Staff', 'Employee code', 'Role', 'Location', 'Scheduled start', 'Scheduled end', 'Scheduled hrs', 'Position', 'Clocked in'];
+  const h = (m) => m ? Math.round(m / 60 * 100) / 100 : 0;
+  const rows = d.incidents.map(i => [i.work_date, i.name, i.employee_code || '', roleLabel(i.role), shortLoc(i.location) || '', i.start_time || '', i.end_time || '', h(i.scheduled_minutes), (i.positions || []).join('; '), 'No']);
+  const base = `no-shows_${(locName || 'all').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}_${d.start}_to_${d.end}`;
+  const fname = kind === 'xls' ? `${base}.xls` : `${base}.csv`;
+  const title = `Phở Hà Nội — No-shows · ${locName} · ${d.start} to ${d.end}`;
+  const T = d.totals;
+  const summary = `${T.no_shows} no-show(s) · ${T.staff_affected} staff affected · ${h(T.scheduled_minutes)}h scheduled but not worked. No hours counted.`;
+  if (kind === 'csv') {
+    const q = (v) => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    const block = [[title], [summary], [], cols, ...rows];
+    downloadBlob('﻿' + block.map(r => r.map(q).join(',')).join('\r\n'), fname, 'text/csv;charset=utf-8');
+  } else {
+    const headRow = (arr) => '<tr>' + arr.map(c => `<th style="background:#930B19;color:#fff;text-align:left">${escHtml(c)}</th>`).join('') + '</tr>';
+    const bodyRow = (arr) => '<tr>' + arr.map(c => `<td>${escHtml(c)}</td>`).join('') + '</tr>';
+    const tbl = `<table border="1"><thead>${headRow(cols)}</thead><tbody>${rows.map(bodyRow).join('')}</tbody></table>`;
+    const html = `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"></head><body><h3>${escHtml(title)}</h3><p>${escHtml(summary)}</p>${tbl}</body></html>`;
+    downloadBlob(html, fname, 'application/vnd.ms-excel');
+  }
+  toast(`Exported ${rows.length} no-show(s) · ${kind.toUpperCase()}`);
 }
 
 // ── Shift Detail report: per-shift attendance grouped by staff (like the Time Clock board,

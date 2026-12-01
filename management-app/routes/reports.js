@@ -487,6 +487,49 @@ router.get('/attendance-exceptions', requireRole(ROLES.REPORTS), (req, res) => {
   res.json({ start, end, location_id: locId ? Number(locId) : null, totals, staff_affected: by_staff.length, by_staff, incidents });
 });
 
+// ── No-shows report (scheduled but never came to work) ───────────────────────
+// A focused view of the no_shows ledger: every scheduled WORK shift a staffer never clocked into,
+// shown WITH the actual shift they were scheduled for — date, scheduled start–end, scheduled hours,
+// and the position(s) assigned on that shift. No hours are ever counted for a no-show, so this is the
+// accountability record of who didn't come in and what they were supposed to work.
+router.get('/no-shows', requireRole(ROLES.REPORTS), (req, res) => {
+  const { locId } = scope(req); const { start, end } = dateRange(req);
+  const conds = ['ns.work_date>=?', 'ns.work_date<=?'], args = [start, end];
+  if (locId) { conds.push('ns.location_id=?'); args.push(locId); }
+  const rows = db.prepare(`SELECT ns.work_date, ns.start_time, ns.end_time, ns.scheduled_minutes, ns.shift_id,
+      u.id user_id, u.name, u.employee_code, u.role, l.name location, l.id location_id
+    FROM no_shows ns JOIN users u ON u.id=ns.user_id JOIN locations l ON l.id=ns.location_id
+    WHERE ${conds.join(' AND ')}
+    ORDER BY ns.work_date DESC, l.name, ns.start_time, u.name`).all(...args);
+  // Position(s) scheduled on each missed shift (cached per shift_id).
+  const jobStmt = db.prepare(`SELECT j.name FROM shift_jobs sj JOIN jobs j ON j.id=sj.job_id WHERE sj.shift_id=? ORDER BY j.name`);
+  const posCache = new Map();
+  const positionsFor = (sid) => {
+    if (!sid) return [];
+    if (!posCache.has(sid)) posCache.set(sid, jobStmt.all(sid).map(x => x.name).filter(Boolean));
+    return posCache.get(sid);
+  };
+  const hhmm = (s) => (s ? String(s).slice(0, 5) : null);
+  const incidents = rows.map(r => ({
+    work_date: r.work_date, user_id: r.user_id, name: r.name, employee_code: r.employee_code || null,
+    role: r.role, location: r.location, location_id: r.location_id,
+    start_time: hhmm(r.start_time), end_time: hhmm(r.end_time),
+    scheduled_minutes: r.scheduled_minutes || 0, positions: positionsFor(r.shift_id),
+  }));
+  const byUser = new Map();
+  for (const i of incidents) {
+    let u = byUser.get(i.user_id);
+    if (!u) { u = { user_id: i.user_id, name: i.name, employee_code: i.employee_code, role: i.role, location: i.location, no_shows: 0, scheduled_minutes: 0 }; byUser.set(i.user_id, u); }
+    u.no_shows++; u.scheduled_minutes += i.scheduled_minutes;
+  }
+  const by_staff = [...byUser.values()].sort((a, b) => b.no_shows - a.no_shows || a.name.localeCompare(b.name));
+  const totals = {
+    no_shows: incidents.length, staff_affected: by_staff.length,
+    scheduled_minutes: incidents.reduce((a, i) => a + i.scheduled_minutes, 0),
+  };
+  res.json({ start, end, location_id: locId ? Number(locId) : null, totals, by_staff, incidents });
+});
+
 // ── Shift detail (a per-shift attendance report, grouped by staff) ────────────
 // Like the Time Clock board but across a date range: for every scheduled shift it pairs the
 // staffer's punches to that shift and shows scheduled vs worked hours, late, long break, forgot
