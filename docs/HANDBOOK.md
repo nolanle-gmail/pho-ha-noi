@@ -1,6 +1,6 @@
 # Phở Hà Nội — Platform Handbook
 
-_Last updated: November 30, 2026_
+_Last updated: December 1, 2026_
 
 One reference for the whole system: how the apps fit together, the full back-end
 database design, the day-to-day workflows, and a role-by-role guide you can hand
@@ -1251,6 +1251,20 @@ resolve → receive/ship/check/use flow. It works the same on a laptop/PC, phone
 Bluetooth scanner pairs with an iPhone/iPad or Android in **HID (keyboard) mode**; the USB dongle
 is for a laptop/PC. No driver or backend change — set the scanner to US-English layout with an
 Enter suffix.
+
+**Approved Android handheld — FARSET F35L (Honeywell N6803FR long-range engine), added 2026-12-01.**
+A rugged Android-14 PDA with a built-in long-range 2D engine, used as an all-in-one (runs the console
+in a browser on the device itself and scans with the integrated engine — no separate wedge). Two
+device-specific gotchas learned on setup:
+- **Use Microsoft Edge, not Chrome, on the device.** Chrome for Android won't give a web `<input>`
+  real hardware-keyboard focus, so the scanner's keystrokes leak into the browser's search/Find bar
+  instead of the auto-focused scan field — tapping the field first doesn't fix it. **Edge** (also
+  Chromium) routes the keystrokes into the field correctly. Set Edge as the device default browser and
+  **Install app** (Add to phone) from Edge for a full-screen, address-bar-free launch.
+- **Scanner-settings app** (in the app drawer or Android Settings → Scanner): set **Output Mode =
+  Keyboard** (or the device's **IME / "Fill in EditText"** method), **Suffix = Enter (CR)**, **Prefix =
+  none**, **Transmit Code ID / AIM ID = OFF**. The IME/keyboard output is what lands scans in browser
+  fields on Android; a Tab suffix or a Code-ID prefix will push the scan out of the field.
 
 **Emergency phone-camera fallback (opt-in, 2026-10-24).** If the Inateck scanner isn't handy, every
 scan surface has a **"📷 Turn on Phone Scanner"** button. Tapping it opens the device camera with a
