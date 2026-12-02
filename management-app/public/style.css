@@ -599,6 +599,14 @@ td.num, th.num { text-align: right; }
 .toast.bad { background: var(--out); }
 .actions-cell { display: flex; gap: .3rem; flex-wrap: wrap; align-items: center; }
 
+/* Inventory filter/search toolbar (Stock & Glossary — client-side filtering). */
+.inv-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0 0 1rem; }
+.inv-filters input, .inv-filters select { width: auto; margin: 0; padding: .45rem .6rem; font-size: .88rem; border-radius: 9px; }
+.inv-filters .inv-search { flex: 1 1 240px; min-width: 180px; }
+.inv-filters .inv-filt { flex: 0 0 auto; max-width: 15rem; }
+.inv-filters .inv-count { font-size: .82rem; color: var(--muted); margin-left: auto; white-space: nowrap; }
+@media (max-width: 640px) { .inv-filters .inv-count { margin-left: 0; width: 100%; } }
+
 /* Stock table: description/notes shown as a muted line under the item name. */
 .item-sub { font-size: .76rem; color: var(--muted); max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: .12rem; }
 /* Pin the Actions column to the right so its buttons stay on screen even when the

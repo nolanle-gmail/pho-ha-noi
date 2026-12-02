@@ -1902,21 +1902,55 @@ async function renderDashboard() {
     </div>`;
 }
 
+// ── Inventory list filter / search (client-side; shared by Stock & Glossary) ──
+// A small toolbar above the item table: a search box (name / SKU / description / notes /
+// supplier) plus a Category dropdown, and — on Stock — a Status filter (In stock / Low / Out).
+// Filtering is done on the already-loaded items in place: it re-renders just the <tbody> and a
+// live "N of M" count, with no refetch. `rowsHtml(list)` builds the rows, `afterRender()` re-wires
+// per-row buttons after each pass. Returns { bar, wire() } — drop `bar` into the markup, call wire().
+function invListFilter(items, { withStatus, tbodyId, countId, rowsHtml, colspan, afterRender }) {
+  const cats = Array.from(new Set(items.map(i => i.category).filter(Boolean))).sort((a, b) => String(a).localeCompare(String(b)));
+  const statOf = (i) => (Number(i.quantity) <= 0 ? 'out' : (i.min_quantity && Number(i.quantity) <= Number(i.min_quantity) ? 'low' : 'ok'));
+  const bar = `<div class="inv-filters">
+      <input type="search" id="invSearch" class="inv-search" placeholder="🔎 Search name, SKU, description…" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <select id="invCat" class="inv-filt" title="Filter by category"><option value="">All categories</option>${cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select>
+      ${withStatus ? `<select id="invStat" class="inv-filt" title="Filter by stock status"><option value="">All status</option><option value="ok">🟢 In stock</option><option value="low">🟡 Low</option><option value="out">🔴 Out</option></select>` : ''}
+      <button class="btn sm ghost" id="invClear" title="Clear filters" hidden>✕ Clear</button>
+      <span class="inv-count" id="${countId}"></span>
+    </div>`;
+  const apply = () => {
+    const q = ($('invSearch').value || '').trim().toLowerCase();
+    const cat = $('invCat').value;
+    const st = withStatus ? ($('invStat') || {}).value || '' : '';
+    const filtered = items.filter(i => {
+      if (cat && i.category !== cat) return false;
+      if (st && statOf(i) !== st) return false;
+      if (q) {
+        const hay = [i.item_name, i.sku, i.description, i.notes, i.vendor_name, i.vendor_code, i.category, i.section_name].filter(Boolean).join(' \u0001 ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    $(tbodyId).innerHTML = filtered.length ? rowsHtml(filtered)
+      : `<tr><td colspan="${colspan || 12}" class="muted" style="text-align:center;padding:1.3rem">No items match these filters.</td></tr>`;
+    const active = !!(q || cat || st);
+    $('invClear').hidden = !active;
+    const c = $(countId); if (c) c.textContent = active ? `${filtered.length} of ${items.length}` : `${items.length} item${items.length === 1 ? '' : 's'}`;
+    if (afterRender) afterRender();
+  };
+  return { bar, apply, wire() {
+    $('invSearch').oninput = apply;
+    $('invCat').onchange = apply;
+    if (withStatus && $('invStat')) $('invStat').onchange = apply;
+    $('invClear').onclick = () => { $('invSearch').value = ''; $('invCat').value = ''; if (withStatus && $('invStat')) $('invStat').value = ''; apply(); $('invSearch').focus(); };
+    apply();
+  } };
+}
+
 // ── Stock ────────────────────────────────────────────────────────────────
 async function renderStock() {
   const items = await api(invQ('/'));
-  $('view').innerHTML = `
-    <div class="row-between"><h2 class="page">Stock</h2>
-      <div style="display:flex;gap:.5rem">
-        <button class="btn" id="addItem">+ Add item</button>
-        <button class="btn ghost" id="scanBtn">📠 Scan</button>
-        <button class="btn ghost" id="receiveSku">Receive by SKU</button>
-      </div></div>
-    <p class="sub" style="margin:-.5rem 0 1rem;color:var(--muted)">${items.length} items stocked here · levels, cost, and each item's description &amp; notes in one place. The shared product dictionary is on the <strong>Glossary</strong> tab. <span class="muted" style="font-size:.82rem">Hover an action icon for what it does.</span>${S.section === 'central' ? ' <strong>Central Kitchen master</strong> — new or edited items copy to every location.' : ''}</p>
-    <div class="table-wrap"><table class="stock-tbl"><thead><tr>
-      <th>Item</th><th>SKU</th><th>Category</th><th>Shelf / Section</th><th>Supplier</th><th>Unit</th><th class="num">On hand</th><th class="num">Min / Par</th><th class="num" title="Total cost of the on-hand lots, from the price paid at each purchase. Shows $0.00 until every lot has a price (see 💲 Cost history).">Unit cost</th><th>Status</th><th class="acts">Actions</th>
-    </tr></thead><tbody>
-      ${items.map(i => { const sub = [i.description, i.notes].filter(Boolean).join(' · '); return `<tr>
+  const rowsHtml = (list) => list.map(i => { const sub = [i.description, i.notes].filter(Boolean).join(' · '); return `<tr>
         <td style="max-width:280px"><strong>${esc(i.item_name)}</strong>${sub ? `<div class="item-sub" title="${esc(sub)}">${esc(sub)}</div>` : ''}</td>
         <td class="mono">${esc(i.sku || '—')}</td>
         <td>${esc(i.category)}</td>
@@ -1937,8 +1971,22 @@ async function renderStock() {
           <button class="btn sm ghost" data-act="edit" data-id="${i.id}" data-name="${esc(i.item_name)}" title="Edit item">✏️</button>
           <button class="btn sm ghost danger" data-act="delete" data-id="${i.id}" data-name="${esc(i.item_name)}" title="Remove from stock (history is kept)">🗑</button>
         </div></td>
-      </tr>`; }).join('')}
-    </tbody></table></div>`;
+      </tr>`; }).join('');
+  const wireActs = () => $('stockBody').querySelectorAll('[data-act]').forEach(b => b.onclick = () => itemAction(b.dataset.act, b.dataset.id, b.dataset.name, items));
+  const filt = invListFilter(items, { withStatus: true, tbodyId: 'stockBody', countId: 'stockCount', colspan: 11, rowsHtml, afterRender: wireActs });
+  $('view').innerHTML = `
+    <div class="row-between"><h2 class="page">Stock</h2>
+      <div style="display:flex;gap:.5rem">
+        <button class="btn" id="addItem">+ Add item</button>
+        <button class="btn ghost" id="scanBtn">📠 Scan</button>
+        <button class="btn ghost" id="receiveSku">Receive by SKU</button>
+      </div></div>
+    <p class="sub" style="margin:-.5rem 0 1rem;color:var(--muted)">Levels, cost, and each item's description &amp; notes in one place. The shared product dictionary is on the <strong>Glossary</strong> tab. <span class="muted" style="font-size:.82rem">Hover an action icon for what it does.</span>${S.section === 'central' ? ' <strong>Central Kitchen master</strong> — new or edited items copy to every location.' : ''}</p>
+    ${filt.bar}
+    <div class="table-wrap"><table class="stock-tbl"><thead><tr>
+      <th>Item</th><th>SKU</th><th>Category</th><th>Shelf / Section</th><th>Supplier</th><th>Unit</th><th class="num">On hand</th><th class="num">Min / Par</th><th class="num" title="Total cost of the on-hand lots, from the price paid at each purchase. Shows $0.00 until every lot has a price (see 💲 Cost history).">Unit cost</th><th>Status</th><th class="acts">Actions</th>
+    </tr></thead><tbody id="stockBody"></tbody></table></div>`;
+  filt.wire();
 
   $('addItem').onclick = () => openAddItemModal(items);
   $('scanBtn').onclick = openScanner;
@@ -1947,8 +1995,6 @@ async function renderStock() {
     { key: 'sku', label: 'SKU' }, { key: 'quantity', label: 'Quantity', type: 'number' },
     { key: 'expiry_date', label: 'Expiry (YYYY-MM-DD, optional)' }, { key: 'lot_code', label: 'Lot code (optional)' },
   ], async (v) => { const r = await api('/inventory/receive', { method: 'POST', body: JSON.stringify(Object.assign({ location_id: invLoc() }, v)) }); toast(`Received into ${r.item_name}`); invRefresh(); });
-
-  $('view').querySelectorAll('[data-act]').forEach(b => b.onclick = () => itemAction(b.dataset.act, b.dataset.id, b.dataset.name, items));
 }
 
 // ── Storage — shelves / sections (per location) ────────────────────────────

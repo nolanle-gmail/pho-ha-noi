@@ -1246,6 +1246,14 @@ The **standalone kiosk** (`/scanner/<slug>`) is section-aware: it reads its loca
   production / to serve): decrements the scanned location (FIFO) and logs an `out` transaction.
   `POST /inventory/barcode/use` (console) / `POST /invscan/use` (staff) / `POST /kiosk/:slug/use` (kiosk).
 
+**Stock has a filter / search bar (2026-12-01).** The **Stock** table — in store Inventory, the Central
+Kitchen and the Warehouse, which all share one `renderStock` view — carries a small toolbar above the
+grid: a **search box** (matches name, SKU, description, notes, supplier, category or shelf), a **Category**
+dropdown (built from the categories actually present), and a **Status** filter (🟢 In stock / 🟡 Low /
+🔴 Out). Filtering is **client-side on the already-loaded items** — it re-renders just the table body and a
+live **"N of M"** count with **no refetch**, and an **✕ Clear** button appears once any filter is active.
+(The **Glossary** product-dictionary tab already had its own name/GTIN/brand search.)
+
 **Scanning defaults to a hardware barcode scanner** (e.g. an Inateck Hyper 160 on a USB
 dongle / Bluetooth) — the team standardized on the handheld scanner. A handheld scanner is a
 **keyboard-wedge** (it types the barcode + Enter), so each scan screen is just an **auto-focused**
