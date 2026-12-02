@@ -1784,7 +1784,7 @@ router.post('/ot-escalate', requireRole(ROLES.MANAGE), (req, res) => {
 });
 
 // Leadership: overtime escalated to me for a decision, across my locations.
-router.get('/ot-requests', requireRole('owner', 'ceo', 'president', 'admin', 'hr', 'general_manager'), (req, res) => {
+router.get('/ot-requests', requireRole('owner', 'advanced_admin', 'ceo', 'president', 'admin', 'hr', 'general_manager'), (req, res) => {
   const rows = db.prepare(`SELECT oa.location_id, oa.user_id, oa.work_date, oa.ot_minutes, oa.dt_minutes, oa.note, oa.escalated_at,
       u.name AS staff_name, ue.name AS escalated_by, l.name AS location_name
     FROM ot_approvals oa JOIN users u ON u.id=oa.user_id LEFT JOIN users ue ON ue.id=oa.escalated_by LEFT JOIN locations l ON l.id=oa.location_id
