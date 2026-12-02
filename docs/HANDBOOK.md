@@ -389,8 +389,12 @@ Board TV header, both per-screen (remembered in that TV's storage, so each store
 **Task coming up** toggles. When on, a back-office or break-room TV reads the staff member's **name aloud**
 over its speaker as a break or timed task approaches — or when someone is still on an over-limit break
 (**"…your break has run over by N minutes. Please clock back in."**, driven by the live `break_over_now`,
-spoken once and cleared when they clock back in) — so nobody has to be watching. Built on the browser's Web
-Speech API (no audio files), a **female** English voice, each moment spoken once. Off by default (sound on a
+spoken once and cleared when they clock back in) — so nobody has to be watching. The **Task** reminder is
+the exception: it **repeats every 5 minutes until the staffer taps Start** (2026-12-01) instead of speaking
+once — `taskSpokeAt` holds the last-spoken time per task code and is cleared once the task is no longer
+"soon" (started / done / clocked out), so a fresh task speaks immediately and a still-unstarted one nags on
+a 5-minute cadence (`TASK_REPEAT_MS`). Built on the browser's Web Speech API (no audio files), a **female**
+English voice. Off by default (sound on a
 shared screen is disruptive) and gated behind a tap, since browsers only allow speech after a user gesture.
 ("Break ran over" re-added as a third option 2026-12-01.)
 (2) A 👥 **All** / ⚠ **Issues** display toggle. "Issues only" shows **only the staff who need attention

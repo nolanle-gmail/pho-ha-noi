@@ -234,8 +234,9 @@ $('full').onclick = () => { const el = document.documentElement; if (!document.f
 // the staff member's NAME over the speaker when a break or a timed task is coming up. Off by default
 // (sound on a shared screen is disruptive) and gated behind a tap, since browsers only allow speech
 // after a user gesture. The 🔊 header button opens a small menu: a master on/off plus an independent
-// on/off for "Break coming up", "Break ran over" and "Task coming up". Each moment is spoken ONCE.
-// Uses the built-in Web Speech API — no audio files, nothing to install.
+// on/off for "Break coming up", "Break ran over" and "Task coming up". Break moments are spoken once;
+// the task reminder REPEATS every 5 min until the staffer taps Start. Uses the built-in Web Speech API —
+// no audio files, nothing to install.
 let soundOn = false, sayBreak = true, sayOver = true, sayTask = true, armed = false;
 try { soundOn = localStorage.getItem('phn_sb_sound') === '1'; } catch {}
 try { const v = localStorage.getItem('phn_sb_say_break'); sayBreak = v === null ? true : v === '1'; } catch {}
@@ -284,7 +285,7 @@ function primeSpoken() {
   for (const s of (d.staff || [])) {
     if (s.break_soon_min != null) spokenKeys.add(d.date + ':' + s.user_id + ':soon');
     if (s.on_break && s.break_over_now > 0) spokenKeys.add(d.date + ':' + s.user_id + ':over');
-    if (s.task_soon) { const t = (s.tasks || []).find(x => x.soon) || {}; spokenKeys.add(d.date + ':' + s.user_id + ':task:' + (t.code || '')); }
+    if (s.task_soon) { const t = (s.tasks || []).find(x => x.soon) || {}; taskSpokeAt.set(d.date + ':' + s.user_id + ':task:' + (t.code || ''), Date.now()); }
   }
 }
 function onSndDocDown(e) { const m = $('sndMenu'); if (m && !m.contains(e.target) && e.target !== $('snd')) openSndMenu(false); }
@@ -328,8 +329,12 @@ $('mode').onclick = () => { dispMode = dispMode === 'issues' ? 'all' : 'issues';
 renderModeBtn();
 
 // Speak each reminder once (on its rising edge). Break keys clear when the moment passes so a later
-// break announces again; task keys are per task code, so each distinct task is announced once.
+// break announces again. The TASK reminder is different: it REPEATS every 5 minutes until the staffer
+// taps Start — `taskSpokeAt` holds the last time each task was spoken (per task code), and the entry is
+// cleared once the task is no longer "soon" (started / done / clocked out), so a fresh one speaks at once.
 const spokenKeys = new Set();
+const taskSpokeAt = new Map();
+const TASK_REPEAT_MS = 5 * 60 * 1000;   // re-announce an unstarted timed task this often
 function announce(staff, date) {
   if (!soundOn || !armed) return;
   for (const s of (staff || [])) {
@@ -343,16 +348,21 @@ function announce(staff, date) {
     if (s.on_break && s.break_over_now > 0) {
       if (sayOver && !spokenKeys.has(overK)) { spokenKeys.add(overK); speak(`${s.name}, your break has run over by ${s.break_over_now} minute${s.break_over_now === 1 ? '' : 's'}. Please clock back in.`); }
     } else spokenKeys.delete(overK);
-    // Task coming up (the imminent timed day-task).
+    // Task coming up (the imminent timed day-task) — REPEATS every 5 min until the staffer taps Start.
+    const taskPrefix = date + ':' + s.user_id + ':task:';
     if (sayTask && s.task_soon) {
       const t = (s.tasks || []).find(x => x.soon) || {};
-      const taskK = date + ':' + s.user_id + ':task:' + (t.code || '');
-      if (!spokenKeys.has(taskK)) {
-        spokenKeys.add(taskK);
+      const taskK = taskPrefix + (t.code || '');
+      const now = Date.now(), last = taskSpokeAt.get(taskK);
+      if (last == null || now - last >= TASK_REPEAT_MS) {
+        taskSpokeAt.set(taskK, now);
         const nm = s.task_soon_name || t.name || t.code || 'a task';
         const inMin = s.task_soon_in;
-        speak(`${s.name}, your task, ${nm}, is coming up${inMin != null && inMin > 0 ? ` in ${inMin} minute${inMin === 1 ? '' : 's'}` : ' now'}.`);
+        speak(`${s.name}, your task, ${nm}, is ${inMin != null && inMin > 0 ? `coming up in ${inMin} minute${inMin === 1 ? '' : 's'}` : 'due now — please start it'}.`);
       }
+    } else {
+      // No task due for this person → forget any repeat timer so the next one speaks immediately.
+      for (const k of taskSpokeAt.keys()) if (k.startsWith(taskPrefix)) taskSpokeAt.delete(k);
     }
   }
 }
