@@ -1478,8 +1478,11 @@ const check = (name, ok, detail = '') => {
     // Now they can pull loc2's schedule, write a shift there, and see it in their list.
     const wkX = await j(await fetch(base + `/api/schedule/week?location_id=${loc2}`, { headers: H(xLogin) }));
     check('extra-location manager can see that store schedule', wkX.location && String(wkX.location.id) === String(loc2), 'loc=' + (wkX.location && wkX.location.id));
-    const sx = (wkX.staff || [])[0];
-    r = await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(xLogin), body: JSON.stringify({ user_id: sx ? sx.id : xMgr.id, location_id: loc2, shift_date: wkX.days[3], start_time: '09:00', end_time: '17:00' }) });
+    // Schedule a freshly created, shift-free target at loc2 so this check never
+    // collides with a seeded shift the roster's first staffer may already hold
+    // (roster order isn't stable → that made this test flaky).
+    const tgtA = await j(await fetch(base + '/api/staff', { method: 'POST', headers: H(token), body: JSON.stringify({ name: 'Sched Target A', phone: '5105550093', email: 'schedtgta@phohanoi.com', password: 'Password123!', role: 'server', location_id: loc2 }) }));
+    r = await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(xLogin), body: JSON.stringify({ user_id: tgtA.id, location_id: loc2, shift_date: wkX.days[3], start_time: '09:00', end_time: '17:00' }) });
     check('extra-location manager can schedule at that store', r.status === 200, await r.text());
     xLocs = await j(await fetch(base + '/api/locations', { headers: H(xLogin) }));
     check('extra location now appears in the manager list', (xLocs || []).map(l => String(l.id)).includes(String(loc2)) && xLocs.length === 2, 'ids=' + (xLocs || []).map(l => l.id).join(','));
@@ -1495,8 +1498,9 @@ const check = (name, ok, detail = '') => {
     const rmWk1 = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}`, { headers: H(rmLogin) }));
     const rmWk2 = await j(await fetch(base + `/api/schedule/week?location_id=${loc2}`, { headers: H(rmLogin) }));
     check('regional manager can view any location schedule', rmWk1.location && String(rmWk1.location.id) === String(loc1) && rmWk2.location && String(rmWk2.location.id) === String(loc2), `l1=${rmWk1.location && rmWk1.location.id} l2=${rmWk2.location && rmWk2.location.id}`);
-    const rs2 = (rmWk2.staff || [])[0];
-    r = await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(rmLogin), body: JSON.stringify({ user_id: rs2 ? rs2.id : rmUser.id, location_id: loc2, shift_date: rmWk2.days[4], start_time: '10:00', end_time: '16:00' }) });
+    // Same deterministic approach: a fresh, shift-free target at loc2.
+    const tgtB = await j(await fetch(base + '/api/staff', { method: 'POST', headers: H(token), body: JSON.stringify({ name: 'Sched Target B', phone: '5105550094', email: 'schedtgtb@phohanoi.com', password: 'Password123!', role: 'server', location_id: loc2 }) }));
+    r = await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(rmLogin), body: JSON.stringify({ user_id: tgtB.id, location_id: loc2, shift_date: rmWk2.days[4], start_time: '10:00', end_time: '16:00' }) });
     check('regional manager can schedule at any location', r.status === 200, await r.text());
 
     const gmTok = await login('4085550004', 'Gm123456!');
