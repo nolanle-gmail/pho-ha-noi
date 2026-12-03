@@ -2309,7 +2309,13 @@ block the punch belongs to, handling genuine overnight shifts (end past midnight
 or second *late* punch** (clocked in *after* the shift already ended, with no block that contains it)
 is **not** given a phantom end — it closes at the clock-in with **0 worked minutes**, flagged for a
 manager to review/add the real hours, instead of auto-closing to a ~20-hour overnight span (fixed
-2026-11-22).
+2026-11-22). **A punch with NO scheduled shift at all that day (2026-12-03):** previously the sweep
+**skipped it entirely** — no nudge, never closed — so a forgotten *unscheduled* clock-in could sit
+**open for days** (it cluttered the boards and blocked the person from clocking in at another store).
+Now, once it's a **prior local day** (clearly abandoned), the sweep **nudges the leaders** ("open
+unscheduled punch — enter their real hours or clear it") and, if auto clock-out is on, **closes it at
+the clock-in with 0 worked** (never inventing hours), flagged for review. A **same-day** unscheduled
+open punch is still left alone (they may be mid-shift).
 
 **One location at a time.** A staffer can't be on the clock at two stores at once: clocking in (at
 the kiosk or by a manager) is **blocked while they're still clocked in at another location** —

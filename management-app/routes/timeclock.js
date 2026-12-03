@@ -587,7 +587,33 @@ function sweepMissedClockOuts() {
       // a forgotten clock-out on an earlier split-shift block closes at that block's end.
       const blk = shiftBlockForPunch(e.user_id, e.location_id, e.work_date, localMinutesOfDay(tz, new Date(e.clock_in)));
       const end = blk ? blk.eRaw : null;
-      if (!end) continue; // no scheduled end → nothing to enforce
+      if (!end) {
+        // UNSCHEDULED open punch — there's no shift block to infer an end from. We never invent
+        // hours, but we also must not leave it open forever (it clutters the boards and blocks the
+        // person from clocking in at another location). Once it's a PRIOR local day the shift is
+        // clearly abandoned: nudge leaders to enter the real hours, and — if auto clock-out is on —
+        // close it at the clock-in with 0 worked, flagged for review. Same-day open punches are left
+        // alone (the person may still be working an unscheduled shift). This was the gap that left
+        // Antonio-style forgotten unscheduled punches stuck open for days with no notice at all.
+        if (e.work_date >= localDate(tz)) continue;
+        const disp0 = locDisplay(e.loc_name);
+        const sysSender0 = locationLeaders(e.location_id).find(id => String(id) !== String(e.user_id)) || null;
+        if (!e.notified) {
+          try { if (sysSender0) notify(sysSender0, e.user_id, 'Don’t forget to clock out', `You’re still clocked in at ${disp0} from ${e.work_date}, a day you weren’t scheduled. Please clock out — a manager will review your hours.`); } catch { /* */ }
+          notifyLeaders(e.location_id, e.user_id, 'Open unscheduled punch', `${e.name} is still clocked in at ${disp0} from ${e.work_date} with no scheduled shift. Enter their real hours or clear the entry from the Time Clock board.`);
+          db.prepare(`UPDATE time_entries SET overrun_notified=1 WHERE id=?`).run(e.id);
+        }
+        if (e.auto_out && e.decision !== 'approved') {
+          const clockOut0 = new Date(e.clock_in);   // 0 worked — never invent phantom hours
+          const r0 = db.prepare(`UPDATE time_entries SET clock_out=?, worked_minutes=0, overrun_decision='auto', overrun_decided_at=datetime('now') WHERE id=? AND clock_out IS NULL`)
+            .run(clockOut0.toISOString(), e.id);
+          if (r0.changes) {
+            closeOpenBreaks(e.id, clockOut0.toISOString());
+            notifyLeaders(e.location_id, e.user_id, 'Unscheduled punch closed', `${e.name}'s open unscheduled punch at ${disp0} from ${e.work_date} was auto-closed with 0 hours (no schedule to infer an end). If they actually worked, enter their hours from the Time Clock board.`);
+          }
+        }
+        continue;
+      }
       const todayLocal = localDate(tz);
       const allowedEndMin = hhmmToMin(end) + (Number(e.extra) || 0);
       const overBy = (e.work_date < todayLocal ? 1440 : 0) + (localMinutesOfDay(tz, new Date()) - allowedEndMin);

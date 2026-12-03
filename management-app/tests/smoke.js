@@ -861,6 +861,31 @@ const check = (name, ok, detail = '') => {
       _mdb.prepare("DELETE FROM shifts WHERE user_id=? AND location_id=? AND shift_date=?").run(ni.id, loc1, today);
     }
 
+    // ── Auto clock-out sweep closes an UNSCHEDULED punch left open from a prior day ──────────
+    // Regression: a clock-in with no scheduled shift that day used to be skipped entirely by the
+    // sweep (no nudge, never closed) → it sat open forever (the Antonio Bolaños case). It must now
+    // be auto-closed at the clock-in with 0 worked once it's a prior day; a SAME-DAY one is left open.
+    { const _sdb = require('../db/database');
+      const su = _sdb.prepare("SELECT id FROM users WHERE location_id=? AND is_active=1 AND id<>? ORDER BY id DESC LIMIT 1").get(loc1, emp.user.id);
+      _sdb.prepare("DELETE FROM time_entries WHERE user_id=? AND work_date IN ('2026-11-10','2026-11-11')").run(su.id);
+      _sdb.prepare("DELETE FROM shifts WHERE user_id=? AND shift_date IN ('2026-11-10','2026-11-11')").run(su.id);
+      // Prior-day unscheduled open punch (no shift that day).
+      const oldOpen = Number(_sdb.prepare("INSERT INTO time_entries (user_id,location_id,work_date,clock_in,scheduled_minutes,opened_by) VALUES (?,?,?,?,0,?)")
+        .run(su.id, loc1, '2026-11-10', '2026-11-10T19:00:00.000Z', su.id).lastInsertRowid);
+      require('../routes/timeclock').sweepMissedClockOuts();
+      const after = _sdb.prepare("SELECT clock_in, clock_out, worked_minutes, overrun_decision FROM time_entries WHERE id=?").get(oldOpen);
+      check('sweep closes a prior-day UNSCHEDULED open punch at 0 worked (no phantom hours)',
+        !!after.clock_out && after.clock_out === after.clock_in && after.worked_minutes === 0 && after.overrun_decision === 'auto',
+        JSON.stringify(after));
+      // A SAME-DAY unscheduled open punch (today) must be left open — they might still be working.
+      const todayOpen = Number(_sdb.prepare("INSERT INTO time_entries (user_id,location_id,work_date,clock_in,scheduled_minutes,opened_by) VALUES (?,?,?,?,0,?)")
+        .run(su.id, loc1, today, new Date().toISOString(), su.id).lastInsertRowid);
+      require('../routes/timeclock').sweepMissedClockOuts();
+      const td = _sdb.prepare("SELECT clock_out FROM time_entries WHERE id=?").get(todayOpen);
+      check('sweep leaves a SAME-DAY unscheduled open punch open', td.clock_out === null, JSON.stringify(td));
+      _sdb.prepare("DELETE FROM time_entries WHERE id IN (?,?)").run(oldOpen, todayOpen);
+    }
+
     // ── Kiosk clock-in duplicate guard: a CLOSED manager "Enter hours" entry for the shift
     //    must make the kiosk WARN (confirm) instead of silently creating a second entry. ──
     { const _kdb = require('../db/database');
