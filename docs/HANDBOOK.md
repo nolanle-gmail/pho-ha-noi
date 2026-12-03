@@ -1,6 +1,6 @@
 # Phở Hà Nội — Platform Handbook
 
-_Last updated: December 1, 2026_
+_Last updated: December 3, 2026_
 
 One reference for the whole system: how the apps fit together, the full back-end
 database design, the day-to-day workflows, and a role-by-role guide you can hand
@@ -2695,7 +2695,14 @@ seven days):
   roster, and you can edit any shift afterward. **Leave** (sick / vacation) is
   date-specific and is **not** carried over. If the target week already has work shifts,
   it asks first — tick **"Replace shifts already in this week"** to overwrite them
-  (otherwise the copy is refused so nothing is duplicated). A copied shift that would
+  (otherwise the copy is refused so nothing is duplicated). **Overwriting PUBLISHED shifts
+  is double-gated (2026-12-03):** if any shift being replaced is one staff can already see,
+  the copy stops with a distinct red warning naming how many, and only a second explicit
+  **"⚠ Delete & copy"** click proceeds — so a routine "copy over the drafts" can never
+  silently wipe a live schedule. **Every overwrite is also archived first:** the shifts
+  about to be deleted (with their jobs + breaks) are snapshotted to the `schedule_backups`
+  table (`reason` = `week_copy_overwrite` / `day_copy_overwrite`), so an accidental
+  overwrite is recoverable from inside the app, not only from a volume snapshot. A copied shift that would
   **double-book** someone already working another location at that time is **skipped**, and
   the toast says how many. Any scheduler — manager / GM / owner / anyone with the
   **`manage`** cap (e.g. Shift Lead) — can use it on a location they can edit.

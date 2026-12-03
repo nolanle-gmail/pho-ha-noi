@@ -987,26 +987,44 @@ router.delete('/shifts/:id', requireRole(ROLES.MANAGE), (req, res) => {
 // the location's current roster. Returns { copied, cleared } on success, or an
 // object with `conflict`/`empty`/`error` when it can't proceed. `createdBy` is
 // stamped on the new shifts (the acting user, or null for the automated sweep).
-function copyWeek(locId, fromWeek, toWeek, { overwrite = false, createdBy = null } = {}) {
+function copyWeek(locId, fromWeek, toWeek, { overwrite = false, overwritePublished = false, createdBy = null } = {}) {
   if (fromWeek === toWeek) return { error: 'same_week' };
   const staffIds = new Set(locationStaff(locId).map(s => s.id));
   const fromEnd = addDays(fromWeek, 6), toEnd = addDays(toWeek, 6);
   const src = db.prepare(`SELECT * FROM shifts WHERE location_id=? AND kind='work' AND shift_date BETWEEN ? AND ?`)
     .all(locId, fromWeek, fromEnd).filter(s => staffIds.has(s.user_id));
   if (!src.length) return { empty: true, copied: 0, cleared: 0 };
-  const existing = db.prepare(`SELECT id, user_id FROM shifts WHERE location_id=? AND kind='work' AND shift_date BETWEEN ? AND ?`)
+  const existing = db.prepare(`SELECT id, user_id, published FROM shifts WHERE location_id=? AND kind='work' AND shift_date BETWEEN ? AND ?`)
     .all(locId, toWeek, toEnd).filter(s => staffIds.has(s.user_id));
-  if (existing.length && !overwrite) return { conflict: existing.length };
+  const existingPublished = existing.filter(s => s.published === 1).length;
+  // First gate: the week isn't empty. Second gate: some of what we'd destroy is
+  // PUBLISHED (staff can already see it) — that needs its own explicit confirm,
+  // so a routine "copy over the drafts" can never silently wipe a live schedule.
+  if (existing.length && !overwrite) return { conflict: existing.length, published: existingPublished };
+  if (existingPublished > 0 && !overwritePublished) return { conflict: existing.length, published: existingPublished, needs_published_confirm: true };
 
   const offset = Math.round((new Date(toWeek + 'T00:00:00') - new Date(fromWeek + 'T00:00:00')) / 86400000);
   const jobsBy = db.prepare(`SELECT job_id FROM shift_jobs WHERE shift_id=?`);
   const breaksBy = db.prepare(`SELECT start_time, end_time, label FROM shift_breaks WHERE shift_id=?`);
+  const fullRow = db.prepare(`SELECT * FROM shifts WHERE id=?`);
   const insShift = db.prepare(`INSERT INTO shifts (user_id,location_id,shift_date,start_time,end_time,notes,created_by,kind,all_day,leave_hours,published) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
   const insJob = db.prepare(`INSERT OR IGNORE INTO shift_jobs (shift_id, job_id) VALUES (?,?)`);
   const insBrk = db.prepare(`INSERT INTO shift_breaks (shift_id, start_time, end_time, label) VALUES (?,?,?,?)`);
 
   db.exec('BEGIN');
   try {
+    // Snapshot everything we're about to destroy (shift + its jobs + breaks) so the
+    // overwrite is recoverable in-app, then delete.
+    if (existing.length) {
+      const archived = existing.map(e => {
+        const row = fullRow.get(e.id);
+        row.jobs = jobsBy.all(e.id).map(j => j.job_id);
+        row.breaks = breaksBy.all(e.id);
+        return row;
+      });
+      db.prepare(`INSERT INTO schedule_backups (location_id, week_start, reason, created_by, payload) VALUES (?,?,?,?,?)`)
+        .run(locId, toWeek, 'week_copy_overwrite', createdBy, JSON.stringify(archived));
+    }
     let cleared = 0;
     for (const e of existing) {
       db.prepare(`DELETE FROM shift_jobs WHERE shift_id=?`).run(e.id);
@@ -1037,12 +1055,17 @@ router.post('/week/copy', requireRole(ROLES.MANAGE), (req, res) => {
   if (!db.prepare(`SELECT 1 FROM locations WHERE id=?`).get(locId)) return res.status(404).json({ error: 'Location not found.' });
   const toWeek = weekStart(req.body.to_week);
   const fromWeek = weekStart(req.body.from_week || addDays(toWeek, -7));
-  const overwrite = req.body.overwrite === true || req.body.overwrite === 1 || req.body.overwrite === 'true';
+  const truthy = (v) => v === true || v === 1 || v === 'true';
+  const overwrite = truthy(req.body.overwrite);
+  const overwritePublished = truthy(req.body.overwrite_published);
 
-  const r = copyWeek(locId, fromWeek, toWeek, { overwrite, createdBy: req.user.id });
+  const r = copyWeek(locId, fromWeek, toWeek, { overwrite, overwritePublished, createdBy: req.user.id });
   if (r.error === 'same_week') return res.status(400).json({ error: 'Pick a different week to copy from.' });
   if (r.empty) return res.status(400).json({ error: 'That week has no work shifts to copy at this location.' });
-  if (r.conflict) return res.status(409).json({ error: 'target_not_empty', existing: r.conflict,
+  // Destroying PUBLISHED shifts needs its own confirm — tell the UI how many, so it can warn loudly.
+  if (r.needs_published_confirm) return res.status(409).json({ error: 'overwrite_published_confirm', existing: r.conflict, published: r.published,
+    message: `This week already has ${r.published} PUBLISHED shift${r.published === 1 ? '' : 's'} that staff can see. Overwriting will delete ${r.published === 1 ? 'it' : 'them'} (a backup is kept so it can be restored).` });
+  if (r.conflict) return res.status(409).json({ error: 'target_not_empty', existing: r.conflict, published: r.published || 0,
     message: `This week already has ${r.conflict} work shift${r.conflict === 1 ? '' : 's'}.` });
   if (r.error) return res.status(500).json({ error: 'Could not copy the week.' });
   auditLog(req, 'schedule_week_copy', 'location', locId, { from_week: fromWeek, to_week: toWeek, ...r });
@@ -1059,7 +1082,7 @@ router.post('/week/copy', requireRole(ROLES.MANAGE), (req, res) => {
 // overwrite=true (which clears them first) — otherwise it returns 409 so the UI
 // can confirm. A copy that would double-book the person at another location that
 // day is skipped (counted in `skipped`).
-function copyDayForUser(locId, userId, fromDate, toDates, { overwrite = false, createdBy = null } = {}) {
+function copyDayForUser(locId, userId, fromDate, toDates, { overwrite = false, overwritePublished = false, createdBy = null } = {}) {
   const src = db.prepare(`SELECT * FROM shifts WHERE location_id=? AND user_id=? AND kind='work' AND shift_date=?`)
     .all(locId, userId, fromDate);
   if (!src.length) return { empty: true, copied: 0, cleared: 0 };
@@ -1068,21 +1091,32 @@ function copyDayForUser(locId, userId, fromDate, toDates, { overwrite = false, c
   if (!targets.length) return { error: 'no_targets' };
 
   const existingBy = {};
+  let publishedCount = 0;
   for (const d of targets) {
-    const ex = db.prepare(`SELECT id FROM shifts WHERE location_id=? AND user_id=? AND kind='work' AND shift_date=?`).all(locId, userId, d);
-    if (ex.length) existingBy[d] = ex;
+    const ex = db.prepare(`SELECT id, published FROM shifts WHERE location_id=? AND user_id=? AND kind='work' AND shift_date=?`).all(locId, userId, d);
+    if (ex.length) { existingBy[d] = ex; publishedCount += ex.filter(s => s.published === 1).length; }
   }
   const busyDates = Object.keys(existingBy);
-  if (busyDates.length && !overwrite) return { conflict: busyDates };
+  if (busyDates.length && !overwrite) return { conflict: busyDates, published: publishedCount };
+  // Destroying PUBLISHED shifts needs its own explicit confirm.
+  if (publishedCount > 0 && !overwritePublished) return { conflict: busyDates, published: publishedCount, needs_published_confirm: true };
 
   const jobsBy = db.prepare(`SELECT job_id FROM shift_jobs WHERE shift_id=?`);
   const breaksBy = db.prepare(`SELECT start_time, end_time, label FROM shift_breaks WHERE shift_id=?`);
+  const fullRow = db.prepare(`SELECT * FROM shifts WHERE id=?`);
   const insShift = db.prepare(`INSERT INTO shifts (user_id,location_id,shift_date,start_time,end_time,notes,created_by,kind,all_day,leave_hours,published) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
   const insJob = db.prepare(`INSERT OR IGNORE INTO shift_jobs (shift_id, job_id) VALUES (?,?)`);
   const insBrk = db.prepare(`INSERT INTO shift_breaks (shift_id, start_time, end_time, label) VALUES (?,?,?,?)`);
 
   db.exec('BEGIN');
   try {
+    // Snapshot the shifts we're about to destroy (with jobs + breaks) so it's recoverable.
+    const toArchive = [];
+    for (const d of busyDates) for (const e of existingBy[d]) {
+      const row = fullRow.get(e.id); row.jobs = jobsBy.all(e.id).map(j => j.job_id); row.breaks = breaksBy.all(e.id); toArchive.push(row);
+    }
+    if (toArchive.length) db.prepare(`INSERT INTO schedule_backups (location_id, week_start, reason, created_by, payload) VALUES (?,?,?,?,?)`)
+      .run(locId, weekStart(busyDates.sort()[0]), 'day_copy_overwrite', createdBy, JSON.stringify(toArchive));
     let cleared = 0;
     for (const d of busyDates) for (const e of existingBy[d]) {
       db.prepare(`DELETE FROM shift_jobs WHERE shift_id=?`).run(e.id);
@@ -1116,12 +1150,16 @@ router.post('/day/copy', requireRole(ROLES.MANAGE), (req, res) => {
   const fromDate = String(req.body.from_date || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate)) return res.status(400).json({ error: 'from_date is required.' });
   const toDates = Array.isArray(req.body.to_dates) ? req.body.to_dates.map(String) : [];
-  const overwrite = req.body.overwrite === true || req.body.overwrite === 1 || req.body.overwrite === 'true';
+  const truthy = (v) => v === true || v === 1 || v === 'true';
+  const overwrite = truthy(req.body.overwrite);
+  const overwritePublished = truthy(req.body.overwrite_published);
 
-  const r = copyDayForUser(locId, userId, fromDate, toDates, { overwrite, createdBy: req.user.id });
+  const r = copyDayForUser(locId, userId, fromDate, toDates, { overwrite, overwritePublished, createdBy: req.user.id });
   if (r.error === 'no_targets') return res.status(400).json({ error: 'Pick at least one day to copy to.' });
   if (r.empty) return res.status(400).json({ error: 'That day has no work shifts to copy — set the day up first.' });
-  if (r.conflict) return res.status(409).json({ error: 'target_not_empty', existing: r.conflict,
+  if (r.needs_published_confirm) return res.status(409).json({ error: 'overwrite_published_confirm', existing: r.conflict, published: r.published,
+    message: `${r.published} PUBLISHED shift${r.published === 1 ? '' : 's'} staff can see would be deleted (a backup is kept so it can be restored).` });
+  if (r.conflict) return res.status(409).json({ error: 'target_not_empty', existing: r.conflict, published: r.published || 0,
     message: `${r.conflict.length} of the chosen day${r.conflict.length === 1 ? '' : 's'} already ${r.conflict.length === 1 ? 'has' : 'have'} shifts.` });
   if (r.error) return res.status(500).json({ error: 'Could not copy the day.' });
   auditLog(req, 'schedule_day_copy', 'user', userId, { location_id: locId, from_date: fromDate, to_dates: toDates, ...r });

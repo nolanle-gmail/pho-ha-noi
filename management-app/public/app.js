@@ -4117,6 +4117,7 @@ function copyWeekModal(toWeek, location) {
   </div></div>`;
   const close = () => host.innerHTML = '';
   $('mCancel').onclick = close;
+  let pubConfirm = false; // set true only after the user explicitly OKs destroying PUBLISHED shifts
   $('mOk').onclick = async () => {
     const fromWeek = $('cwFrom').value;
     const overwrite = $('cwOver').checked;
@@ -4125,9 +4126,16 @@ function copyWeekModal(toWeek, location) {
       const res = await fetch('/api/schedule/week/copy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + S.token },
-        body: JSON.stringify({ location_id: location.id, to_week: toWeek, from_week: fromWeek, overwrite }),
+        body: JSON.stringify({ location_id: location.id, to_week: toWeek, from_week: fromWeek, overwrite, overwrite_published: pubConfirm }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && data.error === 'overwrite_published_confirm') {
+        // Second, explicit gate: we're about to delete shifts staff can already see.
+        $('cwOver').checked = true; pubConfirm = true;
+        $('mErr').innerHTML = `⚠ <strong>${esc(data.message)}</strong> Click “${data.published === 1 ? 'Delete it' : 'Delete them'} & copy” to proceed.`;
+        $('mOk').textContent = `⚠ Delete ${data.published === 1 ? 'it' : 'them'} & copy`;
+        $('mOk').classList.add('danger'); $('mOk').disabled = false; return;
+      }
       if (res.status === 409 && data.error === 'target_not_empty') {
         $('mErr').textContent = `${data.message} Tick “Replace shifts already in this week”, then Copy again.`;
         $('cwOver').checked = true; $('mOk').disabled = false; return;
@@ -4193,6 +4201,7 @@ function copyDayModal(staff, location, days, preferDay) {
   $('cdAll').onclick = (e) => { e.preventDefault(); const src = $('cdFrom').value; $('cdTargets').querySelectorAll('input').forEach(i => { i.checked = !(workByDay[i.value] && workByDay[i.value].length) && i.value !== src; }); };
   $('cdNone').onclick = (e) => { e.preventDefault(); $('cdTargets').querySelectorAll('input').forEach(i => i.checked = false); };
 
+  let pubConfirm = false; // set true only after the user explicitly OKs destroying PUBLISHED shifts
   $('mOk').onclick = async () => {
     const from_date = $('cdFrom').value;
     const to_dates = [...$('cdTargets').querySelectorAll('input:checked')].map(i => i.value);
@@ -4203,9 +4212,14 @@ function copyDayModal(staff, location, days, preferDay) {
       const res = await fetch('/api/schedule/day/copy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + S.token },
-        body: JSON.stringify({ location_id: location.id, user_id: staff.id, from_date, to_dates, overwrite }),
+        body: JSON.stringify({ location_id: location.id, user_id: staff.id, from_date, to_dates, overwrite, overwrite_published: pubConfirm }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && data.error === 'overwrite_published_confirm') {
+        $('cdOver').checked = true; pubConfirm = true;
+        $('mErr').innerHTML = `⚠ <strong>${esc(data.message)}</strong> Click “Delete & copy” to proceed.`;
+        $('mOk').textContent = '⚠ Delete & copy'; $('mOk').classList.add('danger'); $('mOk').disabled = false; return;
+      }
       if (res.status === 409 && data.error === 'target_not_empty') {
         $('mErr').textContent = `${data.message} Tick “Replace shifts already on the chosen days”, then Copy again.`;
         $('cdOver').checked = true; $('mOk').disabled = false; return;

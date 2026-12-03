@@ -788,6 +788,20 @@ function migrate() {
       label      TEXT
     );
 
+    -- Safety net for destructive schedule ops. Before a Copy Week / Copy Day
+    -- overwrite DELETEs existing shifts, the rows it is about to destroy (with
+    -- their jobs + breaks) are snapshotted here as JSON, so an overwrite is
+    -- recoverable from inside the app instead of only from a volume snapshot.
+    CREATE TABLE IF NOT EXISTS schedule_backups (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      location_id INTEGER,
+      week_start  TEXT,
+      reason      TEXT,
+      created_by  INTEGER,
+      created_at  TEXT DEFAULT (datetime('now')),
+      payload     TEXT
+    );
+
     -- Time-off requests staff submit from My Schedule. A manager / owner / HR
     -- (anyone with the 'manage' cap) approves or rejects; approval writes leave
     -- shifts across the date range so the days show as vacation / sick hours.
