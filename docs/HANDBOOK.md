@@ -2414,6 +2414,17 @@ evening shift; an entry that overlaps an existing one is rejected (use **Adjust*
 This is the complement to **Assign hours** above: *Assign hours* is for someone who clocked in
 **unscheduled**, *Enter hours* is for someone **scheduled** who never clocked in.
 
+**Clock-out time safeguard — no more phantom ~24-hour entries (2026-12-03).** When a manager enters
+or Adjusts a clock-out as an `HH:MM` time, the system has to decide whether it's "later today" or
+"early the next morning" (a genuine overnight shift). It rolls to the next day **only** when the clock-out
+is at/before the clock-in **and** the resulting span is plausible (**≤ 16 hours**). A clock-out that's
+equal to or just before the clock-in — e.g. correcting a punch to the same minute, or a typo'd clock-in —
+no longer silently becomes a **24-hour** entry; it's **rejected** with "check the times" instead. The same
+span check runs when **only the clock-in is edited**, so moving a clock-in earlier can't leave a stale
+next-day clock-out spanning ~28 hours. (This was a real payroll bug: a forced/auto clock-out followed by a
+brief re-punch, then an Adjust, produced a ~24 h entry that had to be corrected by hand.) Enforced in
+`POST /api/timeclock/entry` and `PUT /api/timeclock/entry/:id` via `resolveClockOut` + a 16 h span cap.
+
 **Add a break from the Adjust modal (2026-11-22).** A manager who forgot to set a staffer's break
 when building the schedule can add it on the working day: the Time Clock **Adjust** modal has a
 **Breaks** section — existing scheduled breaks show as removable chips, and **Add a break at `<time>`**

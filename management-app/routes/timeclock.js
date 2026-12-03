@@ -1174,6 +1174,25 @@ function localWallToInstant(tz, dateStr, hhmm) {
   return new Date(guess - (asUTC - guess));
 }
 
+// Longest plausible single time entry. A manager-entered clock-out at/just-before the clock-in
+// wall time is treated as a next-day (overnight) clock-out ONLY if that yields a span within this
+// cap. Beyond it the "+1 day" guess is almost certainly wrong — e.g. a near-zero correction like
+// setting clock-out one minute before clock-in used to silently become ~24 h — so we reject instead.
+const MAX_ENTRY_SPAN_MIN = 16 * 60;
+// Resolve a HH:MM clock-out against the clock-in INSTANT. Anchors the wall time to the clock-in's
+// LOCAL date (never work_date, which can differ after an auto clock-out or an after-midnight punch),
+// rolls to the next day for a genuine overnight, and refuses an implausible span. Returns {iso, worked}
+// or {error}.
+function resolveClockOut(tz, clockInInstant, outHHMM) {
+  const inLocalDate = localDate(tz, clockInInstant);
+  let outD = localWallToInstant(tz, inLocalDate, outHHMM);
+  if (outD.getTime() <= clockInInstant.getTime()) outD = new Date(outD.getTime() + 86400000); // overnight shift
+  const worked = Math.round((outD.getTime() - clockInInstant.getTime()) / 60000);
+  if (worked <= 0) return { error: 'Clock-out must be after clock-in.' };
+  if (worked > MAX_ENTRY_SPAN_MIN) return { error: `That clock-out is more than ${MAX_ENTRY_SPAN_MIN / 60} hours after the clock-in — please check the times.` };
+  return { iso: outD.toISOString(), worked };
+}
+
 // Manager / Admin: delete a time-clock entry — used to remove a REDUNDANT duplicate the
 // board flags (two entries for one shift). FK-safe: clears the entry's break punches and
 // any alert that references it first. The kept entry is untouched.
@@ -1216,12 +1235,20 @@ router.put('/entry/:id', requireRole(ROLES.MANAGE), (req, res) => {
     if (b.clock_out === null || b.clock_out === '') clockOutISO = null;
     else {
       if (!hhmmRe.test(String(b.clock_out))) return res.status(400).json({ error: 'Clock-out must be HH:MM (24-hour).' });
-      let outD = localWallToInstant(tz, e.work_date, b.clock_out);
-      if (outD.getTime() <= new Date(clockInISO).getTime()) outD = new Date(outD.getTime() + 86400000); // past midnight
-      clockOutISO = outD.toISOString();
+      const r = resolveClockOut(tz, new Date(clockInISO), b.clock_out);
+      if (r.error) return res.status(400).json({ error: r.error });
+      clockOutISO = r.iso;
     }
   }
   if (!hasHours && b.clock_in === undefined && b.clock_out === undefined) return res.status(400).json({ error: 'Nothing to update.' });
+  // Final span guard: catches the case where only the clock-IN is edited and the stored clock-out
+  // now implies an implausible span (e.g. a clock-in moved back so a stale next-day clock-out spans
+  // ~24 h). Resolving clock-out above already caps when it's edited; this covers the other path.
+  if (clockOutISO) {
+    const w = Math.round((new Date(clockOutISO).getTime() - new Date(clockInISO).getTime()) / 60000);
+    if (w <= 0) return res.status(400).json({ error: 'Clock-out must be after clock-in.' });
+    if (w > MAX_ENTRY_SPAN_MIN) return res.status(400).json({ error: `That would make the entry about ${(w / 60).toFixed(1)} hours — please check the clock-in and clock-out times.` });
+  }
 
   db.exec('BEGIN');
   try {
@@ -1287,10 +1314,9 @@ router.post('/entry', requireRole(ROLES.MANAGE), (req, res) => {
   const clockInD = localWallToInstant(tz, date, inHHMM);
   let clockOutISO = null, worked = null, outD = null;
   if (hasOut) {
-    outD = localWallToInstant(tz, date, outHHMM);
-    if (outD.getTime() <= clockInD.getTime()) outD = new Date(outD.getTime() + 86400000); // crossed midnight
-    clockOutISO = outD.toISOString();
-    worked = Math.max(0, Math.round((outD.getTime() - clockInD.getTime()) / 60000));
+    const r = resolveClockOut(tz, clockInD, outHHMM);
+    if (r.error) return res.status(400).json({ error: r.error });
+    clockOutISO = r.iso; worked = r.worked; outD = new Date(r.iso);
   }
   // A split-shift day can legitimately have more than one entry (one per shift block), so only reject a
   // NEW entry that OVERLAPS one they already have — this lets a manager record a missed MORNING shift for

@@ -835,6 +835,23 @@ const check = (name, ok, detail = '') => {
       check('duplicate manual entry rejected (409 → use Adjust)', r.status === 409, 'status=' + r.status);
       r = await fetch(base + '/api/timeclock/entry', { method: 'POST', headers: H(emp.token), body: JSON.stringify({ location_id: loc1, user_id: ni.id, work_date: today, clock_in: '10:05' }) });
       check('non-manager cannot create a manual entry (403)', r.status === 403, 'status=' + r.status);
+      // Regression: a clock-out at/just-before the clock-in must NOT roll a full day forward into a
+      // ~24h entry (the "forced out → re-punch → Adjust made it 24h" bug, Efren Martinez / San Jose).
+      {
+        const d3 = new Date(today + 'T00:00:00'); d3.setDate(d3.getDate() + 3);
+        const futd = `${d3.getFullYear()}-${String(d3.getMonth() + 1).padStart(2, '0')}-${String(d3.getDate()).padStart(2, '0')}`;
+        let rr = await fetch(base + '/api/timeclock/entry', { method: 'POST', headers: H(mgr.token), body: JSON.stringify({ location_id: loc1, user_id: ni.id, work_date: futd, clock_in: '11:56', clock_out: '11:56' }) });
+        check('manual entry: clock-out equal to clock-in is rejected, not a 24h entry', rr.status === 400, 'status=' + rr.status);
+        rr = await fetch(base + '/api/timeclock/entry', { method: 'POST', headers: H(mgr.token), body: JSON.stringify({ location_id: loc1, user_id: ni.id, work_date: futd, clock_in: '13:00', clock_out: '12:59' }) });
+        check('manual entry: clock-out a minute before clock-in is rejected (not +24h)', rr.status === 400, 'status=' + rr.status);
+        // A genuine overnight entry (22:00 → 02:00 = 4h) is still accepted and computes ~240 min.
+        rr = await fetch(base + '/api/timeclock/entry', { method: 'POST', headers: H(mgr.token), body: JSON.stringify({ location_id: loc1, user_id: ni.id, work_date: futd, clock_in: '22:00', clock_out: '02:00' }) });
+        const on = await j(rr);
+        check('manual entry: genuine overnight (22:00→02:00) accepted', rr.status === 200 && on.success === true, JSON.stringify(on));
+        const onw = on.id ? _mdb.prepare('SELECT worked_minutes FROM time_entries WHERE id=?').get(on.id) : null;
+        check('manual entry: overnight worked is ~4h (240 min), not ~28h', !!onw && onw.worked_minutes === 240, 'w=' + (onw && onw.worked_minutes));
+        if (on.id) _mdb.prepare('DELETE FROM time_entries WHERE id=?').run(on.id);
+      }
       // Clean up so this staffer's today state doesn't collide with later tests that may reuse them.
       for (const te of _mdb.prepare("SELECT id FROM time_entries WHERE user_id=? AND work_date=?").all(ni.id, today)) {
         _mdb.prepare("DELETE FROM time_entry_breaks WHERE time_entry_id=?").run(te.id);
@@ -972,6 +989,21 @@ const check = (name, ok, detail = '') => {
       // But a new entry OVERLAPPING an existing one is still rejected (Adjust that entry instead).
       r = await fetch(base + '/api/timeclock/entry', { method: 'POST', headers: H(mgr.token), body: JSON.stringify({ location_id: loc1, user_id: sp.id, work_date: today, clock_in: '10:00', clock_out: '12:00' }) });
       check('overlapping manual entry still rejected (409)', r.status === 409, 'status=' + r.status);
+      // Regression (edit/Adjust path): same guard — a clock-out before the clock-in is rejected
+      // instead of silently rolling a full day forward (eid2 is punched 09:05 PST).
+      r = await fetch(base + `/api/timeclock/entry/${eid2}`, { method: 'PUT', headers: H(mgr.token), body: JSON.stringify({ clock_out: '09:00' }) });
+      check('adjust: clock-out before clock-in is rejected (not rolled to ~24h)', r.status === 400, 'status=' + r.status);
+      r = await fetch(base + `/api/timeclock/entry/${eid2}`, { method: 'PUT', headers: H(mgr.token), body: JSON.stringify({ clock_in: '22:00', clock_out: '02:00' }) });
+      check('adjust: genuine overnight correction (22:00→02:00) accepted', r.status === 200, await r.text());
+      { const eb = _adb.prepare('SELECT worked_minutes FROM time_entries WHERE id=?').get(eid2);
+        check('adjust: overnight worked is ~4h (240 min)', !!eb && eb.worked_minutes === 240, 'w=' + (eb && eb.worked_minutes)); }
+      // Cuong-case regression: an entry with a STALE next-day clock-out; editing only the clock-in
+      // must not leave a ~28h span (the manager-typo path that produced e1202 in prod).
+      { const tmr = new Date(today + 'T00:00:00'); tmr.setDate(tmr.getDate() + 1);
+        const tmrISO = `${tmr.getFullYear()}-${String(tmr.getMonth() + 1).padStart(2, '0')}-${String(tmr.getDate()).padStart(2, '0')}`;
+        _adb.prepare('UPDATE time_entries SET clock_in=?, clock_out=? WHERE id=?').run(`${today}T18:20:00.000Z`, `${tmrISO}T23:00:00.000Z`, eid2);
+        r = await fetch(base + `/api/timeclock/entry/${eid2}`, { method: 'PUT', headers: H(mgr.token), body: JSON.stringify({ clock_in: '10:20' }) });
+        check('adjust: editing only clock-in with a stale next-day clock-out is rejected (no ~28h)', r.status === 400, 'status=' + r.status); }
       if (sp2 && sp2.id) { _adb.prepare("DELETE FROM time_entry_breaks WHERE time_entry_id=?").run(sp2.id); try { _adb.prepare("DELETE FROM staff_alerts WHERE time_entry_id=?").run(sp2.id); } catch {} _adb.prepare("DELETE FROM time_entries WHERE id=?").run(sp2.id); }
       _adb.prepare("DELETE FROM time_entry_breaks WHERE time_entry_id=?").run(eid2);
       try { _adb.prepare("DELETE FROM staff_alerts WHERE time_entry_id=?").run(eid2); } catch {}
