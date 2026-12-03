@@ -429,9 +429,15 @@ const check = (name, ok, detail = '') => {
     {
       const far = new Date(wk.days[0] + 'T00:00:00'); far.setDate(far.getDate() + 56);  // +8 weeks, still a Saturday
       const farWk = far.toISOString().slice(0, 10);
+      // Staff get an app message when a change touches a schedule they can SEE (a published
+      // shift added/changed/removed), and NOTHING while the week is still a draft. Track the
+      // recipient's unread count and assert the delta each step (robust to other traffic).
+      const empUnreadN = async () => (await j(await fetch(base + '/api/messages/unread-count', { headers: H(emp.token) }))).count;
+      const uBase = await empUnreadN();
       const dRes = await j(await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(mgr.token),
         body: JSON.stringify({ user_id: emp.user.id, location_id: loc1, shift_date: farWk, start_time: '09:00', end_time: '17:00' }) }));
       check('draft: new shift created', !!dRes.id, JSON.stringify(dRes).slice(0, 60));
+      check('notify: creating a DRAFT shift sends the staffer no message', (await empUnreadN()) === uBase, 'base=' + uBase);
       const mw1 = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}&week=${farWk}`, { headers: H(mgr.token) }));
       const dShift = (mw1.staff.find(s => s.id === emp.user.id) || { shifts: [] }).shifts.find(s => s.id === dRes.id);
       check('draft: manager sees it as unpublished (published=0)', !!dShift && dShift.published === 0, JSON.stringify(dShift && { p: dShift.published }));
@@ -446,6 +452,19 @@ const check = (name, ok, detail = '') => {
       check('publish: staff now see the shift', (emAfter.shifts || []).some(s => s.id === dRes.id), 'n=' + (emAfter.shifts || []).length);
       const mw2 = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}&week=${farWk}`, { headers: H(mgr.token) }));
       check('publish: unpublished_count clears to 0, published_count=1', mw2.unpublished_count === 0 && mw2.published_count === 1, JSON.stringify({ u: mw2.unpublished_count, p: mw2.published_count }));
+      // Editing a shift that is already PUBLISHED (staff can see it) messages the staffer.
+      const uBeforeEdit = await empUnreadN();
+      const edit = await fetch(base + `/api/schedule/shifts/${dRes.id}`, { method: 'PUT', headers: H(mgr.token), body: JSON.stringify({ start_time: '10:00', end_time: '17:00' }) });
+      check('edit published shift ok', edit.status === 200, 'status=' + edit.status);
+      check('notify: editing a PUBLISHED shift messages the staffer', (await empUnreadN()) === uBeforeEdit + 1, `${uBeforeEdit}`);
+      // Deleting a PUBLISHED shift also messages them. Use a 2nd shift so the dRes
+      // unpublish flow below is untouched; publish it first so it's visible.
+      const d2 = await j(await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(mgr.token),
+        body: JSON.stringify({ user_id: emp.user.id, location_id: loc1, shift_date: farWk, start_time: '18:00', end_time: '21:00' }) }));
+      await fetch(base + '/api/schedule/publish', { method: 'POST', headers: H(mgr.token), body: JSON.stringify({ location_id: loc1, week: farWk }) });
+      const uBeforeDel = await empUnreadN();
+      await fetch(base + `/api/schedule/shifts/${d2.id}`, { method: 'DELETE', headers: H(mgr.token) });
+      check('notify: deleting a PUBLISHED shift messages the staffer', (await empUnreadN()) === uBeforeDel + 1, `${uBeforeDel}`);
       // Unpublish — pull the week back to drafts; staff stop seeing it again.
       const unForbid = await fetch(base + '/api/schedule/unpublish', { method: 'POST', headers: H(emp.token), body: JSON.stringify({ location_id: loc1, week: farWk }) });
       check('unpublish: a non-manager is blocked (403)', unForbid.status === 403, 'status=' + unForbid.status);
@@ -455,7 +474,10 @@ const check = (name, ok, detail = '') => {
       check('unpublish: staff no longer see the shift', !(emPulled.shifts || []).some(s => s.id === dRes.id), 'n=' + (emPulled.shifts || []).length);
       const mw3 = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}&week=${farWk}`, { headers: H(mgr.token) }));
       check('unpublish: it is a draft again (unpublished_count=1)', mw3.unpublished_count === 1 && mw3.published_count === 0, JSON.stringify({ u: mw3.unpublished_count, p: mw3.published_count }));
+      // dRes is a draft again now → deleting it must be SILENT (staff never saw it since unpublish).
+      const uBeforeDraftDel = await empUnreadN();
       await fetch(base + `/api/schedule/shifts/${dRes.id}`, { method: 'DELETE', headers: H(mgr.token) });
+      check('notify: deleting a DRAFT shift is silent', (await empUnreadN()) === uBeforeDraftDel, 'u=' + uBeforeDraftDel);
     }
 
     // ── Copy a day to other days (same person, same week) ───────────────────
@@ -2098,13 +2120,13 @@ const check = (name, ok, detail = '') => {
     check('re-offered CK item returns to the catalog', ckCat3.items['Sriracha'] > 0);
 
     // Audit trail: the CK + inventory actions performed above are all recorded for later audit.
-    const auditActions = new Set((await j(await fetch(base + '/api/inventory/audit', { headers: H(token) }))).map(a => a.action));
+    const auditActions = new Set((await j(await fetch(base + '/api/inventory/audit?limit=2000', { headers: H(token) }))).map(a => a.action));
     const mustLog = ['ck_product_update', 'ck_recipe_set', 'ck_production', 'distribution_order', 'distribution_ship', 'distribution_receive', 'ck_stock_update', 'item_update'];
     check('audit log captures CK + inventory activity', mustLog.every(x => auditActions.has(x)), 'missing: ' + mustLog.filter(x => !auditActions.has(x)).join(', '));
 
     // A reason/note supplied with an action is captured in the audit detail (who + why).
     const arItem = await j(await fetch(base + '/api/inventory/', { method: 'POST', headers: H(token), body: JSON.stringify({ location_id: loc1, item_name: 'Audit Reason Widget', category: 'Other', unit: 'each', quantity: 1, reason: 'audit-reason-check-42' }) }));
-    const arAudit = (await j(await fetch(base + '/api/inventory/audit', { headers: H(token) }))).find(a => a.action === 'item_create' && a.entity_id === arItem.id);
+    const arAudit = (await j(await fetch(base + '/api/inventory/audit?limit=2000', { headers: H(token) }))).find(a => a.action === 'item_create' && a.entity_id === arItem.id);
     check('audit captures the reason/note on an action', !!arAudit && arAudit.detail && arAudit.detail.reason === 'audit-reason-check-42', JSON.stringify(arAudit && arAudit.detail));
 
     // ── Floor alerts (manager → working staff, live pop-up + acknowledge) ────

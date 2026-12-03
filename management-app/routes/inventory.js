@@ -87,11 +87,13 @@ router.get('/dashboard', requireRole(ROLES.OPS), (req, res) => {
 
 // ── Activity / audit log — who did what (orders, transfers, reorders, receives) ─
 router.get('/audit', requireRole(ROLES.OPS), (req, res) => {
+  // Default view shows the 200 most recent; an explicit ?limit= can pull more (clamped to 2000).
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 2000);
   const rows = db.prepare(`
     SELECT a.id, a.action, a.entity, a.entity_id, a.detail, a.created_at, u.name AS user_name, u.role AS user_role
     FROM audit_log a LEFT JOIN users u ON a.user_id=u.id
-    ORDER BY a.created_at DESC, a.id DESC LIMIT 200
-  `).all();
+    ORDER BY a.created_at DESC, a.id DESC LIMIT ?
+  `).all(limit);
   res.json(rows.map(r => { let d = null; try { d = r.detail ? JSON.parse(r.detail) : null; } catch { d = null; } return { ...r, detail: d }; }));
 });
 

@@ -912,6 +912,39 @@ function shiftConflict(userId, locId, date, start, end, excludeShiftId = null) {
 // Older name kept for the copy-week / copy-day call sites that reference it.
 const crossLocationConflict = shiftConflict;
 
+// ── Notify staff when a change touches a schedule they can already SEE ─────────
+// A shift is only visible to staff once its week is published (published=1). So we
+// message the affected staffer when a PUBLISHED shift is added, changed or removed,
+// and stay SILENT while the week is still a draft — the manager is still building it,
+// and Publish sends its own "Schedule posted" notice. App message only (no SMS).
+const LEAVE_WHAT = { vacation: 'PTO', sick: 'paid sick leave', leave: 'unpaid time off' };
+function fmtShiftDate(iso) {
+  return new Date(iso + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+}
+function fmt12h(hhmm) {
+  if (!hhmm || !/^\d{1,2}:\d{2}/.test(String(hhmm))) return hhmm || '';
+  const [h, m] = String(hhmm).split(':').map(Number);
+  const ap = h < 12 ? 'AM' : 'PM'; const h12 = ((h + 11) % 12) + 1;
+  return `${h12}:${String(m).padStart(2, '0')} ${ap}`;
+}
+function shiftWhat(shift) {
+  if (shift.kind && shift.kind !== 'work') return LEAVE_WHAT[shift.kind] || 'time off';
+  if (shift.start_time && shift.end_time) return `${fmt12h(shift.start_time)}–${fmt12h(shift.end_time)} shift`;
+  return 'shift';
+}
+function locShortName(locId) {
+  const loc = db.prepare(`SELECT name FROM locations WHERE id=?`).get(locId) || {};
+  return String(loc.name || '').replace(/^Ph[oở]\s*H[aà]\s*N[oộ]i\s*[—–-]\s*/i, '').trim() || loc.name || 'your location';
+}
+// Message the staffer about a change to a shift they can see. `action` is
+// 'added' | 'changed' | 'removed'. Best-effort, app message only (no SMS).
+function notifyShiftChange(actorId, shift, action) {
+  try {
+    const body = `Your ${shiftWhat(shift)} on ${fmtShiftDate(shift.shift_date)} at ${locShortName(shift.location_id)} was ${action}. Check My Schedule.`;
+    notify(actorId, shift.user_id, 'Schedule updated', body);
+  } catch { /* best-effort */ }
+}
+
 router.post('/shifts', requireRole(ROLES.MANAGE), (req, res) => {
   const p = prepareShift(req, res);
   if (!p) return;
@@ -930,6 +963,8 @@ router.post('/shifts', requireRole(ROLES.MANAGE), (req, res) => {
   setShiftJobs(Number(r.lastInsertRowid), p.jobIds);
   if (!isLeave) setShiftBreaks(Number(r.lastInsertRowid), p.userId, req.body.shift_date, req.body.breaks, start, end);
   auditLog(req, 'shift_create', 'shift', r.lastInsertRowid, { user_id: p.userId, location_id: p.locId, date: req.body.shift_date, kind: p.kind });
+  // A new WORK shift is a draft (silent until Publish); leave is visible at once, so tell them.
+  if (isLeave) notifyShiftChange(req.user.id, { user_id: p.userId, location_id: p.locId, shift_date: req.body.shift_date, start_time: start, end_time: end, kind: p.kind }, 'added');
   res.json({ success: true, id: r.lastInsertRowid });
 });
 
@@ -957,6 +992,9 @@ router.put('/shifts/:id', requireRole(ROLES.MANAGE), (req, res) => {
     if (Array.isArray(req.body.breaks)) setShiftBreaks(shift.id, shift.user_id, date, req.body.breaks, start, end);
   }
   auditLog(req, 'shift_update', 'shift', shift.id, { date, kind: spec.kind });
+  // Only tell them if this shift was already PUBLISHED (something they can see). A draft
+  // edit stays silent — the manager is still building the week, Publish will announce it.
+  if (shift.published === 1) notifyShiftChange(req.user.id, { user_id: shift.user_id, location_id: shift.location_id, shift_date: date, start_time: start, end_time: end, kind: spec.kind }, 'changed');
   res.json({ success: true });
 });
 
@@ -972,6 +1010,8 @@ router.delete('/shifts/:id', requireRole(ROLES.MANAGE), (req, res) => {
   const ws = weekStart(shift.shift_date);
   db.prepare(`UPDATE shifts SET updated_at=datetime('now') WHERE user_id=? AND shift_date BETWEEN ? AND ?`).run(shift.user_id, ws, addDays(ws, 6));
   auditLog(req, 'shift_delete', 'shift', shift.id, { date: shift.shift_date });
+  // Only tell them if the removed shift was PUBLISHED (one they could see). Removing a draft is silent.
+  if (shift.published === 1) notifyShiftChange(req.user.id, shift, 'removed');
   res.json({ success: true });
 });
 

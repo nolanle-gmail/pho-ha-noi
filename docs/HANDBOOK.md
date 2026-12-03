@@ -2589,7 +2589,14 @@ seven days):
   in-app notice** ("Your schedule for that week is posted") — **no SMS**. **Copy-a-week, Copy-a-day and
   Auto-copy also create drafts** (an auto-rolled week still waits for Publish); **approved time-off
   leave is visible immediately**. **Editing an already-published shift goes live right away** (the eye
-  flags "re-check"). **Unpublish to pull a week back:** once a week is fully published the banner turns into
+  flags "re-check"). **Changes to a shift staff can already see now message them (2026-12-03).** Whenever a
+  **published** work shift is **changed** or **removed**, or a visible entry (published leave) is **added**,
+  the affected staffer gets a single **app message + web-push** notice — e.g. *"Your 10:00 AM–5:00 PM shift on
+  Tue, Dec 8 at Cupertino was changed. Check My Schedule."* (`notifyShiftChange` in `routes/schedule.js`, via
+  the same `notify` helper as Publish — **no SMS**). **Draft changes stay silent:** adding, editing or deleting
+  a shift while its week is still a draft sends **nothing** (the manager is still building it — Publish sends the
+  one "Schedule posted" notice when the week goes live). So a staffer is only ever messaged about a schedule they
+  can actually see. **Unpublish to pull a week back:** once a week is fully published the banner turns into
   a green **"✅ Published — staff can see this week's schedule"** strip with an **Unpublish** button; it
   (`POST /schedule/unpublish`, `manage` cap) flips the week's published **work** shifts back to drafts so
   staff stop seeing them — **silently, no staff notice** — while **approved leave stays visible**, and the
