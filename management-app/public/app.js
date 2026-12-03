@@ -4112,37 +4112,27 @@ function copyWeekModal(toWeek, location) {
       <strong>${esc(toLabel)}</strong> from an earlier week. Copies <strong>work shifts</strong> with their jobs and breaks;
       leave (sick / vacation) is not carried over. You can edit any shift afterward.</p>
     <label>Copy from<select id="cwFrom">${opts}</select></label>
-    <label class="chk" style="margin:.7rem 0 0"><input type="checkbox" id="cwOver" /> Replace shifts already in this week</label>
+    <p class="sub" style="color:var(--muted);margin:.7rem 0 0;font-size:.85rem">Only <strong>empty</strong> days are filled — anyone already scheduled this week (draft or published) is left exactly as is, so this can never wipe shifts you've already set up.</p>
     <div class="actions"><button class="btn ghost" id="mCancel">Cancel</button><button class="btn" id="mOk">Copy week</button></div>
   </div></div>`;
   const close = () => host.innerHTML = '';
   $('mCancel').onclick = close;
-  let pubConfirm = false; // set true only after the user explicitly OKs destroying PUBLISHED shifts
   $('mOk').onclick = async () => {
     const fromWeek = $('cwFrom').value;
-    const overwrite = $('cwOver').checked;
     $('mOk').disabled = true;
     try {
       const res = await fetch('/api/schedule/week/copy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + S.token },
-        body: JSON.stringify({ location_id: location.id, to_week: toWeek, from_week: fromWeek, overwrite, overwrite_published: pubConfirm }),
+        body: JSON.stringify({ location_id: location.id, to_week: toWeek, from_week: fromWeek }),
       });
       const data = await res.json().catch(() => ({}));
-      if (res.status === 409 && data.error === 'overwrite_published_confirm') {
-        // Second, explicit gate: we're about to delete shifts staff can already see.
-        $('cwOver').checked = true; pubConfirm = true;
-        $('mErr').innerHTML = `⚠ <strong>${esc(data.message)}</strong> Click “${data.published === 1 ? 'Delete it' : 'Delete them'} & copy” to proceed.`;
-        $('mOk').textContent = `⚠ Delete ${data.published === 1 ? 'it' : 'them'} & copy`;
-        $('mOk').classList.add('danger'); $('mOk').disabled = false; return;
-      }
-      if (res.status === 409 && data.error === 'target_not_empty') {
-        $('mErr').textContent = `${data.message} Tick “Replace shifts already in this week”, then Copy again.`;
-        $('cwOver').checked = true; $('mOk').disabled = false; return;
-      }
       if (!res.ok) throw new Error(data.error || res.statusText);
       close();
-      toast(`Copied ${data.copied} shift${data.copied === 1 ? '' : 's'}${data.cleared ? ` (replaced ${data.cleared})` : ''}${data.skipped ? ` · skipped ${data.skipped} already working another location` : ''}.`);
+      const bits = [];
+      if (data.skipped_existing) bits.push(`left ${data.skipped_existing} already-scheduled`);
+      if (data.skipped_conflict) bits.push(`skipped ${data.skipped_conflict} double-booked elsewhere`);
+      toast(`Added ${data.copied} shift${data.copied === 1 ? '' : 's'}${bits.length ? ` · ${bits.join(' · ')}` : ''}.`);
       renderLocSchedule();
     } catch (e) { $('mErr').textContent = e.message; $('mOk').disabled = false; }
   };
@@ -4180,7 +4170,7 @@ function copyDayModal(staff, location, days, preferDay) {
     <label>Copy from<select id="cdFrom">${srcOpts}</select></label>
     <div class="job-pick-label" style="margin-top:.8rem">Copy to <span style="color:var(--muted);font-weight:400">(<a href="#" id="cdAll">all empty days</a> · <a href="#" id="cdNone">none</a>)</span></div>
     <div id="cdTargets" class="brk-list"></div>
-    <label class="chk" style="margin:.7rem 0 0"><input type="checkbox" id="cdOver" /> Replace shifts already on the chosen days</label>
+    <p class="sub" style="color:var(--muted);margin:.7rem 0 0;font-size:.85rem">Only <strong>empty</strong> days are filled — any day already set up (draft or published) is left untouched, so this can't overwrite shifts you've built.</p>
     <div class="actions"><button class="btn ghost" id="mCancel">Cancel</button><button class="btn" id="mOk">Copy day</button></div>
   </div></div>`;
   const close = () => host.innerHTML = '';
@@ -4201,32 +4191,24 @@ function copyDayModal(staff, location, days, preferDay) {
   $('cdAll').onclick = (e) => { e.preventDefault(); const src = $('cdFrom').value; $('cdTargets').querySelectorAll('input').forEach(i => { i.checked = !(workByDay[i.value] && workByDay[i.value].length) && i.value !== src; }); };
   $('cdNone').onclick = (e) => { e.preventDefault(); $('cdTargets').querySelectorAll('input').forEach(i => i.checked = false); };
 
-  let pubConfirm = false; // set true only after the user explicitly OKs destroying PUBLISHED shifts
   $('mOk').onclick = async () => {
     const from_date = $('cdFrom').value;
     const to_dates = [...$('cdTargets').querySelectorAll('input:checked')].map(i => i.value);
     if (!to_dates.length) { $('mErr').textContent = 'Tick at least one day to copy to.'; return; }
-    const overwrite = $('cdOver').checked;
     $('mOk').disabled = true;
     try {
       const res = await fetch('/api/schedule/day/copy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + S.token },
-        body: JSON.stringify({ location_id: location.id, user_id: staff.id, from_date, to_dates, overwrite, overwrite_published: pubConfirm }),
+        body: JSON.stringify({ location_id: location.id, user_id: staff.id, from_date, to_dates }),
       });
       const data = await res.json().catch(() => ({}));
-      if (res.status === 409 && data.error === 'overwrite_published_confirm') {
-        $('cdOver').checked = true; pubConfirm = true;
-        $('mErr').innerHTML = `⚠ <strong>${esc(data.message)}</strong> Click “Delete & copy” to proceed.`;
-        $('mOk').textContent = '⚠ Delete & copy'; $('mOk').classList.add('danger'); $('mOk').disabled = false; return;
-      }
-      if (res.status === 409 && data.error === 'target_not_empty') {
-        $('mErr').textContent = `${data.message} Tick “Replace shifts already on the chosen days”, then Copy again.`;
-        $('cdOver').checked = true; $('mOk').disabled = false; return;
-      }
       if (!res.ok) throw new Error(data.error || res.statusText);
       close();
-      toast(`Copied to ${to_dates.length} day${to_dates.length === 1 ? '' : 's'}${data.cleared ? ` (replaced ${data.cleared})` : ''}${data.skipped ? ` · skipped ${data.skipped} that would double-book another location` : ''}.`);
+      const bits = [];
+      if (data.skipped_existing) bits.push(`left ${data.skipped_existing} already-scheduled`);
+      if (data.skipped_conflict) bits.push(`skipped ${data.skipped_conflict} double-booked elsewhere`);
+      toast(`Added shifts to ${data.copied} day${data.copied === 1 ? '' : 's'}${bits.length ? ` · ${bits.join(' · ')}` : ''}.`);
       renderLocSchedule();
     } catch (e) { $('mErr').textContent = e.message; $('mOk').disabled = false; }
   };

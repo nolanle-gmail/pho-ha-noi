@@ -2693,17 +2693,14 @@ seven days):
   **8 weeks** to copy from (defaults to the **previous week**); it clones every **work
   shift** — with its assigned **jobs and breaks** — for people still on the location's
   roster, and you can edit any shift afterward. **Leave** (sick / vacation) is
-  date-specific and is **not** carried over. If the target week already has work shifts,
-  it asks first — tick **"Replace shifts already in this week"** to overwrite them
-  (otherwise the copy is refused so nothing is duplicated). **Overwriting PUBLISHED shifts
-  is double-gated (2026-12-03):** if any shift being replaced is one staff can already see,
-  the copy stops with a distinct red warning naming how many, and only a second explicit
-  **"⚠ Delete & copy"** click proceeds — so a routine "copy over the drafts" can never
-  silently wipe a live schedule. **Every overwrite is also archived first:** the shifts
-  about to be deleted (with their jobs + breaks) are snapshotted to the `schedule_backups`
-  table (`reason` = `week_copy_overwrite` / `day_copy_overwrite`), so an accidental
-  overwrite is recoverable from inside the app, not only from a volume snapshot. A copied shift that would
-  **double-book** someone already working another location at that time is **skipped**, and
+  date-specific and is **not** carried over. **Copy is ADDITIVE and NEVER overwrites
+  (2026-12-03):** it only fills in the **(person, day) slots that are still empty** — anyone
+  already scheduled that day, **draft or published**, is left exactly as is. There is **no
+  "replace" option at all**, so a copy can only ever *add* to the week and can never wipe or
+  change a schedule a manager already built (this replaced an earlier overwrite-with-confirm
+  design after a Copy Week overwrite wiped a published week). The toast reports what happened —
+  e.g. *"Added 12 shifts — left 5 already-scheduled slots untouched"*. A copied shift that would
+  **double-book** someone already working another location at that time is also **skipped**, and
   the toast says how many. Any scheduler — manager / GM / owner / anyone with the
   **`manage`** cap (e.g. Shift Lead) — can use it on a location they can edit.
 - **⟳ Auto-copy weekly** — for a location whose roster is the same week to week, a
@@ -2722,11 +2719,13 @@ seven days):
   already set up** (the dropdown lists that person's work days this week, with their times),
   then tick the **days to copy it to** (each is marked **empty** or *"N shifts already"*; an
   **"all empty days"** shortcut ticks the open ones). It clones that day's **work shifts —
-  with their jobs and breaks**; **leave** is not copied. A target day that already has shifts
-  is left alone unless you tick **"Replace shifts already on the chosen days"** (otherwise it
-  asks first, so nothing is duplicated), and a copy that would **double-book** the person at
-  another location that day is **skipped** (the toast says how many). Same `manage`-cap
-  scheduler scope as Copy a week; endpoint `POST /schedule/day/copy`.
+  with their jobs and breaks**; **leave** is not copied. Like Copy a week, this is **additive
+  and never overwrites (2026-12-03):** any day that already has a shift for that person (draft
+  or published) is **left untouched** — only empty days are filled, there's no "replace" option,
+  so it can't wipe a day you've already built. A copy that would **double-book** the person at
+  another location that day is **skipped** (the toast says how many — e.g. *"Added shifts to 3
+  days — left 1 already-scheduled day untouched"*). Same `manage`-cap scheduler scope as Copy a
+  week; endpoint `POST /schedule/day/copy`.
 - **Leave** — the **+** entry has a **Type**: **Work Shift**, **🤒 Paid Sick Leave**,
   **🏖️ PTO**, or **🚫 Unpaid Time Off**. Leave takes a duration — **all day** (8 h), a
   **number of hours**, or a **from–to** span — and shows as a coloured chip. Leave never

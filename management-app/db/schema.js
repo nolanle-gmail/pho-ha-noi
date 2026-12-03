@@ -788,10 +788,11 @@ function migrate() {
       label      TEXT
     );
 
-    -- Safety net for destructive schedule ops. Before a Copy Week / Copy Day
-    -- overwrite DELETEs existing shifts, the rows it is about to destroy (with
-    -- their jobs + breaks) are snapshotted here as JSON, so an overwrite is
-    -- recoverable from inside the app instead of only from a volume snapshot.
+    -- Safety net for destructive schedule ops: a shift (with its jobs + breaks)
+    -- can be snapshotted here as JSON before deletion so it's recoverable from
+    -- inside the app instead of only from a volume snapshot. (Copy Week / Copy Day
+    -- are now additive and never delete, so they don't write here — kept for any
+    -- future destructive op and for the recovery path.)
     CREATE TABLE IF NOT EXISTS schedule_backups (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       location_id INTEGER,

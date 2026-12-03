@@ -984,67 +984,53 @@ router.delete('/shifts/:id', requireRole(ROLES.MANAGE), (req, res) => {
 // (which clears them first) — otherwise it returns 409 so the UI can confirm.
 // Core copy used by both the manual route and the weekly auto-roll sweep. Clones
 // the from-week's WORK shifts (with jobs + breaks) into the to-week for people on
-// the location's current roster. Returns { copied, cleared } on success, or an
-// object with `conflict`/`empty`/`error` when it can't proceed. `createdBy` is
-// stamped on the new shifts (the acting user, or null for the automated sweep).
-function copyWeek(locId, fromWeek, toWeek, { overwrite = false, overwritePublished = false, createdBy = null } = {}) {
+// the location's current roster. `createdBy` is stamped on the new shifts (the
+// acting user, or null for the automated sweep).
+// Copy a week's WORK shifts forward. ADDITIVE ONLY — it NEVER overwrites an
+// existing schedule. For each source shift it fills the matching (person, day)
+// slot only when that person has NO work shift at this location that day (draft
+// OR published); any day someone is already set up for is left exactly as is.
+// So a copy can only ever ADD to the week, never wipe what a manager already
+// built. Also skips a shift that would double-book the person at another
+// location. Copied shifts are drafts (published=0) until Publish.
+function copyWeek(locId, fromWeek, toWeek, { createdBy = null } = {}) {
   if (fromWeek === toWeek) return { error: 'same_week' };
   const staffIds = new Set(locationStaff(locId).map(s => s.id));
   const fromEnd = addDays(fromWeek, 6), toEnd = addDays(toWeek, 6);
   const src = db.prepare(`SELECT * FROM shifts WHERE location_id=? AND kind='work' AND shift_date BETWEEN ? AND ?`)
     .all(locId, fromWeek, fromEnd).filter(s => staffIds.has(s.user_id));
-  if (!src.length) return { empty: true, copied: 0, cleared: 0 };
-  const existing = db.prepare(`SELECT id, user_id, published FROM shifts WHERE location_id=? AND kind='work' AND shift_date BETWEEN ? AND ?`)
-    .all(locId, toWeek, toEnd).filter(s => staffIds.has(s.user_id));
-  const existingPublished = existing.filter(s => s.published === 1).length;
-  // First gate: the week isn't empty. Second gate: some of what we'd destroy is
-  // PUBLISHED (staff can already see it) — that needs its own explicit confirm,
-  // so a routine "copy over the drafts" can never silently wipe a live schedule.
-  if (existing.length && !overwrite) return { conflict: existing.length, published: existingPublished };
-  if (existingPublished > 0 && !overwritePublished) return { conflict: existing.length, published: existingPublished, needs_published_confirm: true };
+  if (!src.length) return { empty: true, copied: 0 };
+
+  // (user|date) slots already scheduled in the target week — left untouched.
+  const already = new Set(
+    db.prepare(`SELECT DISTINCT user_id, shift_date FROM shifts WHERE location_id=? AND kind='work' AND shift_date BETWEEN ? AND ?`)
+      .all(locId, toWeek, toEnd).map(r => r.user_id + '|' + r.shift_date)
+  );
 
   const offset = Math.round((new Date(toWeek + 'T00:00:00') - new Date(fromWeek + 'T00:00:00')) / 86400000);
   const jobsBy = db.prepare(`SELECT job_id FROM shift_jobs WHERE shift_id=?`);
   const breaksBy = db.prepare(`SELECT start_time, end_time, label FROM shift_breaks WHERE shift_id=?`);
-  const fullRow = db.prepare(`SELECT * FROM shifts WHERE id=?`);
-  const insShift = db.prepare(`INSERT INTO shifts (user_id,location_id,shift_date,start_time,end_time,notes,created_by,kind,all_day,leave_hours,published) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+  const insShift = db.prepare(`INSERT INTO shifts (user_id,location_id,shift_date,start_time,end_time,notes,created_by,kind,all_day,leave_hours,published) VALUES (?,?,?,?,?,?,?,?,?,?,0)`);
   const insJob = db.prepare(`INSERT OR IGNORE INTO shift_jobs (shift_id, job_id) VALUES (?,?)`);
   const insBrk = db.prepare(`INSERT INTO shift_breaks (shift_id, start_time, end_time, label) VALUES (?,?,?,?)`);
 
   db.exec('BEGIN');
   try {
-    // Snapshot everything we're about to destroy (shift + its jobs + breaks) so the
-    // overwrite is recoverable in-app, then delete.
-    if (existing.length) {
-      const archived = existing.map(e => {
-        const row = fullRow.get(e.id);
-        row.jobs = jobsBy.all(e.id).map(j => j.job_id);
-        row.breaks = breaksBy.all(e.id);
-        return row;
-      });
-      db.prepare(`INSERT INTO schedule_backups (location_id, week_start, reason, created_by, payload) VALUES (?,?,?,?,?)`)
-        .run(locId, toWeek, 'week_copy_overwrite', createdBy, JSON.stringify(archived));
-    }
-    let cleared = 0;
-    for (const e of existing) {
-      db.prepare(`DELETE FROM shift_jobs WHERE shift_id=?`).run(e.id);
-      db.prepare(`DELETE FROM shift_breaks WHERE shift_id=?`).run(e.id);
-      db.prepare(`DELETE FROM shifts WHERE id=?`).run(e.id);
-      cleared++;
-    }
-    let copied = 0, skipped = 0;
+    let copied = 0, skippedConflict = 0;
+    const skippedSlots = new Set(); // (user|date) left alone because already scheduled
     for (const s of src) {
       const nd = addDays(s.shift_date, offset);
-      // Don't copy a shift that would double-book someone already working another location then.
-      if (crossLocationConflict(s.user_id, locId, nd, s.start_time, s.end_time)) { skipped++; continue; }
-      const r = insShift.run(s.user_id, locId, nd, s.start_time, s.end_time, s.notes, createdBy, 'work', 0, null, 0);  // copied shifts are drafts until Publish
+      const slot = s.user_id + '|' + nd;
+      if (already.has(slot)) { skippedSlots.add(slot); continue; }         // never overwrite
+      if (crossLocationConflict(s.user_id, locId, nd, s.start_time, s.end_time)) { skippedConflict++; continue; }
+      const r = insShift.run(s.user_id, locId, nd, s.start_time, s.end_time, s.notes, createdBy, 'work', 0, null);
       const nid = Number(r.lastInsertRowid);
       for (const j of jobsBy.all(s.id)) insJob.run(nid, j.job_id);
       for (const b of breaksBy.all(s.id)) insBrk.run(nid, b.start_time, b.end_time, b.label);
       copied++;
     }
     db.exec('COMMIT');
-    return { copied, cleared, skipped };
+    return { copied, skipped_existing: skippedSlots.size, skipped_conflict: skippedConflict };
   } catch (e) { db.exec('ROLLBACK'); return { error: e.message || 'copy_failed' }; }
 }
 
@@ -1055,22 +1041,19 @@ router.post('/week/copy', requireRole(ROLES.MANAGE), (req, res) => {
   if (!db.prepare(`SELECT 1 FROM locations WHERE id=?`).get(locId)) return res.status(404).json({ error: 'Location not found.' });
   const toWeek = weekStart(req.body.to_week);
   const fromWeek = weekStart(req.body.from_week || addDays(toWeek, -7));
-  const truthy = (v) => v === true || v === 1 || v === 'true';
-  const overwrite = truthy(req.body.overwrite);
-  const overwritePublished = truthy(req.body.overwrite_published);
 
-  const r = copyWeek(locId, fromWeek, toWeek, { overwrite, overwritePublished, createdBy: req.user.id });
+  // Copy is ADDITIVE and never overwrites — it fills only the days/people with
+  // nothing scheduled yet and leaves everything already set up untouched.
+  const r = copyWeek(locId, fromWeek, toWeek, { createdBy: req.user.id });
   if (r.error === 'same_week') return res.status(400).json({ error: 'Pick a different week to copy from.' });
   if (r.empty) return res.status(400).json({ error: 'That week has no work shifts to copy at this location.' });
-  // Destroying PUBLISHED shifts needs its own confirm — tell the UI how many, so it can warn loudly.
-  if (r.needs_published_confirm) return res.status(409).json({ error: 'overwrite_published_confirm', existing: r.conflict, published: r.published,
-    message: `This week already has ${r.published} PUBLISHED shift${r.published === 1 ? '' : 's'} that staff can see. Overwriting will delete ${r.published === 1 ? 'it' : 'them'} (a backup is kept so it can be restored).` });
-  if (r.conflict) return res.status(409).json({ error: 'target_not_empty', existing: r.conflict, published: r.published || 0,
-    message: `This week already has ${r.conflict} work shift${r.conflict === 1 ? '' : 's'}.` });
   if (r.error) return res.status(500).json({ error: 'Could not copy the week.' });
   auditLog(req, 'schedule_week_copy', 'location', locId, { from_week: fromWeek, to_week: toWeek, ...r });
+  const bits = [];
+  if (r.skipped_existing) bits.push(`left ${r.skipped_existing} already-scheduled slot${r.skipped_existing === 1 ? '' : 's'} untouched`);
+  if (r.skipped_conflict) bits.push(`skipped ${r.skipped_conflict} that would double-book another location`);
   res.json({ success: true, from_week: fromWeek, to_week: toWeek, ...r,
-    message: r.skipped ? `Copied ${r.copied} shift${r.copied === 1 ? '' : 's'}; skipped ${r.skipped} that would double-book staff already working another location at that time.` : undefined });
+    message: `Added ${r.copied} shift${r.copied === 1 ? '' : 's'}${bits.length ? ' — ' + bits.join('; ') : ''}.` });
 });
 
 // ── Copy ONE person's day to other days ───────────────────────────────────────
@@ -1078,58 +1061,34 @@ router.post('/week/copy', requireRole(ROLES.MANAGE), (req, res) => {
 // once: build one day, then copy it to the other days. Copies that person's WORK
 // shifts on `from_date` (with their jobs and breaks) to each date in `to_dates`;
 // leave (sick / vacation / on-leave) is date-specific and is NOT carried over.
-// If a target date already has work shifts for this person, the caller must pass
-// overwrite=true (which clears them first) — otherwise it returns 409 so the UI
-// can confirm. A copy that would double-book the person at another location that
-// day is skipped (counted in `skipped`).
-function copyDayForUser(locId, userId, fromDate, toDates, { overwrite = false, overwritePublished = false, createdBy = null } = {}) {
+// NEVER overwrites: a target date that already has ANY work shift for this person
+// (draft or published) is left completely untouched and counted in
+// `skipped_existing` — copy only fills in empty days. A copy that would double-book
+// the person at another location that day is skipped too (counted in `skipped_conflict`).
+function copyDayForUser(locId, userId, fromDate, toDates, { createdBy = null } = {}) {
   const src = db.prepare(`SELECT * FROM shifts WHERE location_id=? AND user_id=? AND kind='work' AND shift_date=?`)
     .all(locId, userId, fromDate);
-  if (!src.length) return { empty: true, copied: 0, cleared: 0 };
+  if (!src.length) return { empty: true, copied: 0 };
   // Only real future/other days, de-duped, never the source day itself.
   const targets = [...new Set((toDates || []).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d !== fromDate))];
   if (!targets.length) return { error: 'no_targets' };
 
-  const existingBy = {};
-  let publishedCount = 0;
-  for (const d of targets) {
-    const ex = db.prepare(`SELECT id, published FROM shifts WHERE location_id=? AND user_id=? AND kind='work' AND shift_date=?`).all(locId, userId, d);
-    if (ex.length) { existingBy[d] = ex; publishedCount += ex.filter(s => s.published === 1).length; }
-  }
-  const busyDates = Object.keys(existingBy);
-  if (busyDates.length && !overwrite) return { conflict: busyDates, published: publishedCount };
-  // Destroying PUBLISHED shifts needs its own explicit confirm.
-  if (publishedCount > 0 && !overwritePublished) return { conflict: busyDates, published: publishedCount, needs_published_confirm: true };
-
+  const hasWork = db.prepare(`SELECT 1 FROM shifts WHERE location_id=? AND user_id=? AND kind='work' AND shift_date=? LIMIT 1`);
   const jobsBy = db.prepare(`SELECT job_id FROM shift_jobs WHERE shift_id=?`);
   const breaksBy = db.prepare(`SELECT start_time, end_time, label FROM shift_breaks WHERE shift_id=?`);
-  const fullRow = db.prepare(`SELECT * FROM shifts WHERE id=?`);
   const insShift = db.prepare(`INSERT INTO shifts (user_id,location_id,shift_date,start_time,end_time,notes,created_by,kind,all_day,leave_hours,published) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
   const insJob = db.prepare(`INSERT OR IGNORE INTO shift_jobs (shift_id, job_id) VALUES (?,?)`);
   const insBrk = db.prepare(`INSERT INTO shift_breaks (shift_id, start_time, end_time, label) VALUES (?,?,?,?)`);
 
   db.exec('BEGIN');
   try {
-    // Snapshot the shifts we're about to destroy (with jobs + breaks) so it's recoverable.
-    const toArchive = [];
-    for (const d of busyDates) for (const e of existingBy[d]) {
-      const row = fullRow.get(e.id); row.jobs = jobsBy.all(e.id).map(j => j.job_id); row.breaks = breaksBy.all(e.id); toArchive.push(row);
-    }
-    if (toArchive.length) db.prepare(`INSERT INTO schedule_backups (location_id, week_start, reason, created_by, payload) VALUES (?,?,?,?,?)`)
-      .run(locId, weekStart(busyDates.sort()[0]), 'day_copy_overwrite', createdBy, JSON.stringify(toArchive));
-    let cleared = 0;
-    for (const d of busyDates) for (const e of existingBy[d]) {
-      db.prepare(`DELETE FROM shift_jobs WHERE shift_id=?`).run(e.id);
-      db.prepare(`DELETE FROM shift_breaks WHERE shift_id=?`).run(e.id);
-      db.prepare(`DELETE FROM shifts WHERE id=?`).run(e.id);
-      cleared++;
-    }
-    let copied = 0, skipped = 0;
-    const skippedDates = new Set();
+    let copied = 0, skippedExisting = 0, skippedConflict = 0;
     for (const d of targets) {
+      // Never overwrite: if this person already has any work shift that day, leave it be.
+      if (hasWork.get(locId, userId, d)) { skippedExisting++; continue; }
       for (const s of src) {
         // Don't copy a shift that would double-book them at another location then.
-        if (crossLocationConflict(userId, locId, d, s.start_time, s.end_time)) { skipped++; skippedDates.add(d); continue; }
+        if (crossLocationConflict(userId, locId, d, s.start_time, s.end_time)) { skippedConflict++; continue; }
         const r = insShift.run(userId, locId, d, s.start_time, s.end_time, s.notes, createdBy, 'work', 0, null, 0);  // copied shifts are drafts until Publish
         const nid = Number(r.lastInsertRowid);
         for (const j of jobsBy.all(s.id)) insJob.run(nid, j.job_id);
@@ -1138,7 +1097,7 @@ function copyDayForUser(locId, userId, fromDate, toDates, { overwrite = false, o
       }
     }
     db.exec('COMMIT');
-    return { copied, cleared, skipped, skipped_dates: [...skippedDates] };
+    return { copied, skipped_existing: skippedExisting, skipped_conflict: skippedConflict };
   } catch (e) { db.exec('ROLLBACK'); return { error: e.message || 'copy_failed' }; }
 }
 
@@ -1150,21 +1109,19 @@ router.post('/day/copy', requireRole(ROLES.MANAGE), (req, res) => {
   const fromDate = String(req.body.from_date || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate)) return res.status(400).json({ error: 'from_date is required.' });
   const toDates = Array.isArray(req.body.to_dates) ? req.body.to_dates.map(String) : [];
-  const truthy = (v) => v === true || v === 1 || v === 'true';
-  const overwrite = truthy(req.body.overwrite);
-  const overwritePublished = truthy(req.body.overwrite_published);
 
-  const r = copyDayForUser(locId, userId, fromDate, toDates, { overwrite, overwritePublished, createdBy: req.user.id });
+  // Copy is ADDITIVE and never overwrites — it fills only the days with nothing
+  // scheduled for this person and leaves any day already set up untouched.
+  const r = copyDayForUser(locId, userId, fromDate, toDates, { createdBy: req.user.id });
   if (r.error === 'no_targets') return res.status(400).json({ error: 'Pick at least one day to copy to.' });
   if (r.empty) return res.status(400).json({ error: 'That day has no work shifts to copy — set the day up first.' });
-  if (r.needs_published_confirm) return res.status(409).json({ error: 'overwrite_published_confirm', existing: r.conflict, published: r.published,
-    message: `${r.published} PUBLISHED shift${r.published === 1 ? '' : 's'} staff can see would be deleted (a backup is kept so it can be restored).` });
-  if (r.conflict) return res.status(409).json({ error: 'target_not_empty', existing: r.conflict, published: r.published || 0,
-    message: `${r.conflict.length} of the chosen day${r.conflict.length === 1 ? '' : 's'} already ${r.conflict.length === 1 ? 'has' : 'have'} shifts.` });
   if (r.error) return res.status(500).json({ error: 'Could not copy the day.' });
   auditLog(req, 'schedule_day_copy', 'user', userId, { location_id: locId, from_date: fromDate, to_dates: toDates, ...r });
+  const bits = [];
+  if (r.skipped_existing) bits.push(`left ${r.skipped_existing} already-scheduled day${r.skipped_existing === 1 ? '' : 's'} untouched`);
+  if (r.skipped_conflict) bits.push(`skipped ${r.skipped_conflict} that would double-book another location`);
   res.json({ success: true, ...r,
-    message: r.skipped ? `Copied to ${r.copied} shift slot${r.copied === 1 ? '' : 's'}; skipped ${r.skipped} that would double-book them at another location.` : undefined });
+    message: `Added shifts to ${r.copied} day${r.copied === 1 ? '' : 's'}${bits.length ? ' — ' + bits.join('; ') : ''}.` });
 });
 
 // Per-location opt-in for the weekly auto-roll (manager / shift-lead, own store).
@@ -1192,8 +1149,14 @@ function sweepWeeklyScheduleRoll() {
         const tz = loc.timezone || DEFAULT_TZ;
         const cur = weekStart(localDate(tz));       // week containing "today" at the store
         const next = addDays(cur, 7);
-        const r = copyWeek(loc.id, cur, next, { overwrite: false, createdBy: null });
-        if (r.copied || r.skipped) console.log(`schedule auto-roll: ${loc.name} — copied ${r.copied} shifts into week ${next}${r.skipped ? `, skipped ${r.skipped} (double-booked elsewhere)` : ''}`);
+        // Only roll into the upcoming week while it is STILL EMPTY. Copy itself is
+        // additive (fills gaps), so without this guard the sweep would keep topping
+        // up a week a manager has already started — we only want the hands-off roll.
+        const nextEnd = addDays(next, 6);
+        const already = db.prepare(`SELECT 1 FROM shifts WHERE location_id=? AND kind='work' AND shift_date BETWEEN ? AND ? LIMIT 1`).get(loc.id, next, nextEnd);
+        if (already) continue;
+        const r = copyWeek(loc.id, cur, next, { createdBy: null });
+        if (r.copied || r.skipped_conflict) console.log(`schedule auto-roll: ${loc.name} — copied ${r.copied} shifts into week ${next}${r.skipped_conflict ? `, skipped ${r.skipped_conflict} (double-booked elsewhere)` : ''}`);
       } catch (e) { console.error(`schedule auto-roll failed for location ${loc.id}:`, e.message); }
     }
   } catch (err) { console.error('schedule auto-roll sweep failed:', err.message); }

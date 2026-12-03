@@ -468,13 +468,24 @@ const check = (name, ok, detail = '') => {
     const cdStaff = wkCd.staff.find(s => s.id === schedStaff.id) || { shifts: [] };
     const cdD3 = cdStaff.shifts.filter(s => s.shift_date === wk.days[3] && s.kind === 'work');
     check('copy-day carries the shift with its job and break', cdD3.length === 1 && cdD3[0].start_time === '08:00' && cdD3[0].jobs.length === 1 && cdD3[0].breaks.length === 1, JSON.stringify(cdD3[0] || {}).slice(0, 120));
-    // Copying onto a day that now has a shift needs overwrite → 409 first.
-    r = await fetch(base + '/api/schedule/day/copy', { method: 'POST', headers: H(mgr.token),
-      body: JSON.stringify({ location_id: loc1, user_id: schedStaff.id, from_date: wk.days[1], to_dates: [wk.days[3]] }) });
-    check('copy-day onto a non-empty day needs overwrite (409)', r.status === 409, 'status=' + r.status);
-    const cdOv = await j(await fetch(base + '/api/schedule/day/copy', { method: 'POST', headers: H(mgr.token),
-      body: JSON.stringify({ location_id: loc1, user_id: schedStaff.id, from_date: wk.days[1], to_dates: [wk.days[3]], overwrite: true }) }));
-    check('copy-day with overwrite replaces the day', cdOv.success === true && cdOv.cleared >= 1 && cdOv.copied === 1, JSON.stringify(cdOv));
+    // Copy NEVER overwrites: copying onto a day that already has a shift leaves it
+    // untouched (counted in skipped_existing), copies nothing, and does not error.
+    const cdSkip = await j(await fetch(base + '/api/schedule/day/copy', { method: 'POST', headers: H(mgr.token),
+      body: JSON.stringify({ location_id: loc1, user_id: schedStaff.id, from_date: wk.days[1], to_dates: [wk.days[3]] }) }));
+    check('copy-day leaves an already-scheduled day untouched (never overwrites)', cdSkip.success === true && cdSkip.copied === 0 && cdSkip.skipped_existing === 1, JSON.stringify(cdSkip));
+    const wkSkip = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}`, { headers: H(mgr.token) }));
+    const skStaff = wkSkip.staff.find(s => s.id === schedStaff.id) || { shifts: [] };
+    check('copy-day skip did not duplicate the day', skStaff.shifts.filter(s => s.shift_date === wk.days[3] && s.kind === 'work').length === 1, 'n=' + skStaff.shifts.filter(s => s.shift_date === wk.days[3] && s.kind === 'work').length);
+    // A mixed copy fills only the empty day; the busy one (day[3]) is skipped.
+    // Free day[4] first so we have a known-empty target (the suite schedules this
+    // staffer on most days by now), then copy to [day3 (busy), day4 (empty)].
+    {
+      const fv = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}`, { headers: H(mgr.token) }));
+      for (const s of (((fv.staff || []).find(x => x.id === schedStaff.id) || {}).shifts || []).filter(x => x.shift_date === wk.days[4])) await fetch(base + `/api/schedule/shifts/${s.id}`, { method: 'DELETE', headers: H(mgr.token) });
+    }
+    const cdMix = await j(await fetch(base + '/api/schedule/day/copy', { method: 'POST', headers: H(mgr.token),
+      body: JSON.stringify({ location_id: loc1, user_id: schedStaff.id, from_date: wk.days[1], to_dates: [wk.days[3], wk.days[4]] }) }));
+    check('copy-day fills only the empty target, skips the busy one', cdMix.success === true && cdMix.copied === 1 && cdMix.skipped_existing === 1, JSON.stringify(cdMix));
     // Copying FROM a day with no work shifts → 400 empty; no target days → 400.
     r = await fetch(base + '/api/schedule/day/copy', { method: 'POST', headers: H(mgr.token),
       body: JSON.stringify({ location_id: loc1, user_id: schedStaff.id, from_date: wk.days[0], to_dates: [wk.days[3]] }) });
@@ -490,6 +501,33 @@ const check = (name, ok, detail = '') => {
       const fresh = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}`, { headers: H(mgr.token) }));
       const mine = (((fresh.staff || []).find(x => x.id === schedStaff.id) || {}).shifts) || [];
       for (const s of mine.filter(x => x.shift_date === wk.days[3] || x.shift_date === wk.days[4])) await fetch(base + `/api/schedule/shifts/${s.id}`, { method: 'DELETE', headers: H(mgr.token) });
+    }
+
+    // ── Copy a WHOLE week — additive, never overwrites ──────────────────────
+    // schedStaff still has 2 work shifts in the current week (days[1] & days[6]).
+    // Copy the current week into a far-empty week: it fills in; copying again
+    // leaves every slot untouched (never overwrites), copying nothing.
+    {
+      // How many WORK shifts this staffer has in the current (source) week right now.
+      const srcView = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}`, { headers: H(mgr.token) }));
+      const srcMine = (((srcView.staff || []).find(x => x.id === schedStaff.id) || {}).shifts || []).filter(s => s.kind === 'work').length;
+      const farTo = new Date(Date.now() + 70 * 86400000).toISOString().slice(0, 10);
+      const cw1 = await j(await fetch(base + '/api/schedule/week/copy', { method: 'POST', headers: H(mgr.token),
+        body: JSON.stringify({ location_id: loc1, to_week: farTo, from_week: wk.days[0] }) }));
+      check('copy-week fills an empty week (additive)', cw1.success === true && cw1.copied >= srcMine && srcMine > 0, JSON.stringify(cw1) + ' src=' + srcMine);
+      const tgtWeek = cw1.to_week;
+      const cwView = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}&week=${tgtWeek}`, { headers: H(mgr.token) }));
+      const cwMine = (((cwView.staff || []).find(x => x.id === schedStaff.id) || {}).shifts || []).filter(s => s.kind === 'work');
+      check('copy-week carried this staffer\'s shifts as drafts', cwMine.length === srcMine && cwMine.every(s => s.published === 0), `n=${cwMine.length} src=${srcMine}`);
+      const cw2 = await j(await fetch(base + '/api/schedule/week/copy', { method: 'POST', headers: H(mgr.token),
+        body: JSON.stringify({ location_id: loc1, to_week: tgtWeek, from_week: wk.days[0] }) }));
+      check('copy-week a 2nd time overwrites nothing (all slots skipped)', cw2.success === true && cw2.copied === 0 && cw2.skipped_existing === cw1.copied, JSON.stringify(cw2));
+      r = await fetch(base + '/api/schedule/week/copy', { method: 'POST', headers: H(emp.token),
+        body: JSON.stringify({ location_id: loc1, to_week: tgtWeek, from_week: wk.days[0] }) });
+      check('employee cannot copy a week (403)', r.status === 403, 'status=' + r.status);
+      // Clean up the far week so it can't skew later counts.
+      const clv = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}&week=${tgtWeek}`, { headers: H(mgr.token) }));
+      for (const st of (clv.staff || [])) for (const s of (st.shifts || [])) await fetch(base + `/api/schedule/shifts/${s.id}`, { method: 'DELETE', headers: H(mgr.token) });
     }
 
     // ── Day tasks (specific tasks assigned to that day's working staff) ─────
