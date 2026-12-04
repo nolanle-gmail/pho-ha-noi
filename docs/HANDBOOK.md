@@ -2703,6 +2703,16 @@ seven days):
   chosen view is remembered per manager (`phn_sched_filters.by`). Front-end only — it reads the same
   `/schedule/week` data, grouping the existing `shifts` + `shift_jobs` by job-label in the browser
   (`SCHED_ROLE_ORDER` / `roleOrderIndex` in `public/app.js`).
+- **Schedule straight from a role row (2026-12-04).** Each role/day cell in **By role** has a **+**.
+  It opens the shift modal in **role mode**: the title is **"Schedule — &lt;Role&gt;"** (the role, not a
+  name), a **Staff dropdown** lists every staff member at the location (with their job title) so the
+  manager picks who works it, and the role's **job(s) are pre-checked** in **Assign jobs** — which stays
+  fully editable, so the manager can add extra roles to that person (a Leader shift that also gets Host
+  then shows under the **"Host, Leader"** row). Picking the staff member **rebinds the live overtime check**
+  (8h/day, 40h/week across all their locations) to that person, and the **cross-location double-book guard**
+  still applies on save. Same `shiftModal(staff, day, shift, jobs, location, opts)` with
+  `opts.roleMode` / `roleLabel` / `staffList` / `preselectJobNames`; it posts to the usual
+  `POST /schedule/shifts`, so new role-mode shifts are **drafts until published** like any other.
 - Each work shift is a **colour-coded block** — the whole block takes the assigned job's
   colour (white text), and every job keeps the **same colour everywhere**, so roles are
   easy to tell apart at a glance across the grid. A multi-job shift uses the first job's

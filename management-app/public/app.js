@@ -3952,7 +3952,8 @@ async function renderLocSchedule() {
       const ds = items.filter(it => it.s.shift_date === d).sort((a, b) => (a.s.start_time || '').localeCompare(b.s.start_time || ''));
       const dayH = ds.reduce((t, it) => t + shiftWorkedHours(it.s), 0);
       const head = ds.length ? `<div class="role-cell-count" title="${ds.length} on shift · ${fmtH(dayH)}h">${ds.length} · ${fmtH(dayH)}h</div>` : '';
-      return `<td class="sched-cell role-day-cell">${head}${ds.map(roleCard).join('')}</td>`;
+      const add = canEdit ? `<button class="shift-add" data-roleadd="${esc(label)}" data-day="${d}" title="Schedule someone as ${esc(label)}">+</button>` : '';
+      return `<td class="sched-cell role-day-cell">${head}${ds.map(roleCard).join('')}${add}</td>`;
     };
     return `<tr data-rrow="1" class="${empty ? 'role-row-empty' : ''}">
         <td class="sched-name sched-role-name"><div class="sched-name-row"><strong>${esc(label)}</strong>${unlisted ? ' <span class="badge gray" title="Not in the standard role list">other</span>' : ''} <span class="badge ${empty ? 'gray' : 'blue'}">${n} ${n === 1 ? 'shift' : 'shifts'}</span></div>${totLine}</td>
@@ -4094,6 +4095,15 @@ async function renderLocSchedule() {
     $('locBody').querySelectorAll('[data-add]').forEach(b => b.onclick = () => {
       const st = data.staff.find(x => x.id == b.dataset.add);
       shiftModal(st, b.dataset.day, null, jobs, data.location);
+    });
+    // By-role view: the + in a role cell schedules someone FOR that role — the modal picks
+    // the staff member from a dropdown and pre-checks the role's job(s) (still editable).
+    $('locBody').querySelectorAll('[data-roleadd]').forEach(b => b.onclick = () => {
+      const label = b.dataset.roleadd;
+      shiftModal(null, b.dataset.day, null, jobs, data.location, {
+        roleMode: true, roleLabel: label, staffList: data.staff,
+        preselectJobNames: String(label).split(',').map(s => s.trim()).filter(Boolean),
+      });
     });
     $('locBody').querySelectorAll('[data-shift]').forEach(c => c.onclick = () => {
       let shift, st;
@@ -4301,9 +4311,18 @@ function copyDayModal(staff, location, days, preferDay) {
   };
 }
 
-function shiftModal(staff, dayIso, shift, jobs, location) {
+function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
   const isNew = !shift;
+  // Role mode (By-role view "+"): no staff chosen yet — the modal shows a staff dropdown
+  // and the title is the ROLE, not a name. The role's job(s) are pre-checked.
+  const roleMode = !!opts.roleMode;
+  const staffList = (opts.staffList || []).slice().sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  let cur = staff || { id: null, name: '', shifts: [], hourly_rate: 0 };
   const chosen = new Set((shift && shift.jobs ? shift.jobs : []).map(j => String(j.id)));
+  if (roleMode && opts.preselectJobNames && opts.preselectJobNames.length) {
+    const want = new Set(opts.preselectJobNames.map(n => String(n).toLowerCase().trim()));
+    (jobs || []).forEach(j => { if (want.has(String(j.name).toLowerCase().trim())) chosen.add(String(j.id)); });
+  }
   // Only role duties (standard) are assignable to a shift here — day-tasks (specific)
   // are assigned on the Day Tasks board, not when building the schedule. Any day-task
   // already on this shift stays listed so it can still be unchecked.
@@ -4312,9 +4331,13 @@ function shiftModal(staff, dayIso, shift, jobs, location) {
   const depts = Object.keys(byDept).sort((a, b) => (JOB_DEPTS.indexOf(a) === -1 ? 99 : JOB_DEPTS.indexOf(a)) - (JOB_DEPTS.indexOf(b) === -1 ? 99 : JOB_DEPTS.indexOf(b)) || a.localeCompare(b));
   const wd = WD[(new Date(dayIso + 'T00:00:00').getDay() + 6) % 7];
   const host = $('modalHost');
-  host.innerHTML = `<div class="modal-bg"><div class="modal modal-wide"><h3>Schedule — ${esc(staff.name)}</h3>
+  host.innerHTML = `<div class="modal-bg"><div class="modal modal-wide"><h3>Schedule — ${roleMode ? esc(opts.roleLabel) : esc(cur.name)}</h3>
     <p class="sub" style="color:var(--muted);margin:.1rem 0 .6rem">${wd} ${fmtDay(dayIso)} · ${esc(shortLoc(location.name))}</p>
     <div class="err" id="mErr"></div>
+    ${roleMode ? `<div class="form-grid"><label style="grid-column:1/-1">Staff <span style="color:var(--muted);font-weight:400">(pick who works this role)</span><select id="s_staff">
+        <option value="">— Pick a staff member —</option>
+        ${staffList.map(s => `<option value="${s.id}">${esc(s.name)}${s.job_title ? ` · ${esc(s.job_title)}` : (s.role ? ` · ${esc(roleLabel(s.role))}` : '')}</option>`).join('')}
+      </select></label></div>` : ''}
     <div class="form-grid"><label style="grid-column:1/-1">Type<select id="s_kind">
         <option value="work">Work Shift</option>
         <option value="sick">🤒 Paid Sick Leave</option>
@@ -4378,9 +4401,14 @@ function shiftModal(staff, dayIso, shift, jobs, location) {
   applyType();
 
   // Live overtime check — 8h/day and 40h/week, across every location the person works.
+  // In role mode the staff member changes via the dropdown, so recompute per selection.
   const curId = shift ? shift.id : null;
-  const otherDay = staff.shifts.filter(s => s.shift_date === dayIso && s.id !== curId);
-  const otherWeek = staff.shifts.filter(s => s.id !== curId);
+  let otherDay = [], otherWeek = [];
+  const refreshOthers = () => {
+    otherDay = (cur.shifts || []).filter(s => s.shift_date === dayIso && s.id !== curId);
+    otherWeek = (cur.shifts || []).filter(s => s.id !== curId);
+  };
+  refreshOthers();
   // Breaks: manager sets only the start; each break is a fixed 10 minutes.
   const collectBreaks = () => [...host.querySelectorAll('[data-brk]')]
     .map(r => ({ start_time: r.querySelector('.brk-start').value, label: r.querySelector('.brk-label').value.trim() }))
@@ -4430,12 +4458,19 @@ function shiftModal(staff, dayIso, shift, jobs, location) {
   $('s_start').oninput = recompute; $('s_end').oninput = recompute;
   recompute();
 
+  // Role mode: picking a staff member rebinds the overtime check to that person's shifts.
+  if (roleMode && $('s_staff')) $('s_staff').onchange = (e) => {
+    cur = staffList.find(s => String(s.id) === String(e.target.value)) || { id: null, name: '', shifts: [], hourly_rate: 0 };
+    refreshOthers(); recompute();
+  };
+
   $('mOk').onclick = async () => {
+    if (roleMode && !cur.id) { $('mErr').textContent = 'Pick a staff member to schedule for this role.'; return; }
     // Leave entry (sick / vacation / on-leave): all day, N hours, or a from–to span.
     const kind = $('s_kind').value;
     if (kind !== 'work') {
       const mode = $('s_leave_mode').value;
-      const body = { user_id: staff.id, location_id: location.id, shift_date: dayIso, kind, notes: $('s_notes').value };
+      const body = { user_id: cur.id, location_id: location.id, shift_date: dayIso, kind, notes: $('s_notes').value };
       if (mode === 'all_day') body.all_day = 1;
       else if (mode === 'hours') { const n = parseFloat($('s_leave_hours').value); if (!(n > 0)) { $('mErr').textContent = 'Enter the number of leave hours.'; return; } body.leave_hours = n; }
       else { body.start_time = $('s_start').value; body.end_time = $('s_end').value; if (!body.start_time || !body.end_time) { $('mErr').textContent = 'Enter a from and a to time.'; return; } }
@@ -4462,7 +4497,7 @@ function shiftModal(staff, dayIso, shift, jobs, location) {
         if (!crosses && (bs < st || bs + BREAK_MIN > en)) { $('mErr').textContent = `A break at ${b.start_time} must fit inside the shift (${s0}–${s1}).`; return; }
       }
     }
-    const body = { user_id: staff.id, location_id: location.id, shift_date: dayIso, start_time: $('s_start').value, end_time: $('s_end').value, notes: $('s_notes').value, job_ids, breaks };
+    const body = { user_id: cur.id, location_id: location.id, shift_date: dayIso, start_time: $('s_start').value, end_time: $('s_end').value, notes: $('s_notes').value, job_ids, breaks };
     try {
       if (isNew) await api('/schedule/shifts', { method: 'POST', body: JSON.stringify(body) });
       else await api('/schedule/shifts/' + shift.id, { method: 'PUT', body: JSON.stringify(body) });
