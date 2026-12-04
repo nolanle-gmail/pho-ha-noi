@@ -2683,6 +2683,26 @@ seven days):
   **stable job title** (not the per-shift job), so it works even on a brand-new **empty week**
   before any shift is assigned — which is exactly when a manager sets the roster up. Headers are hidden when the
   **Position** filter narrows to a single group; Month view is a calendar, not staff rows.
+- **View by role (2026-12-04).** A **`View` toggle** at the top of the grid switches between
+  **By staff** (the default above — one row per person) and **By role** — a transpose where
+  **each row is a role** and the day cells list **who covers it**. It answers "did I staff
+  enough for this day?" at a glance. A role here is the **shift's own assigned job-label**
+  (what shows under the time on a shift card), so a shift tagged two jobs groups under the exact
+  pair — e.g. **"Host, Leader"** is its own row, separate from **Host** and **Leader**. The role
+  rows appear in the house's fixed order (owner's list, extensible): **Assistant Manager → Leader
+  → Host → Host, Leader → Cook → Line Cook → Cook Pho → Central Kitchen → Kitchen → Supply
+  Delivery → Back Service → Food Runner → Server → Dish → Busser**; any shift label not on the
+  list falls to an **"other"** row at the end so nothing is hidden. **All of these roles are shown
+  every week even when empty** — an unstaffed role reads a muted **"nobody scheduled"** so a gap
+  is obvious. Each day cell shows the role's shifts for that day as **time · staff name · ☕ break**
+  (the mirror of the staff view, which shows time · role · break) with a small **"N · Hh"** header
+  (headcount · hours) on top; the first column shows the role with its **total scheduled hours for
+  the week** (and pay when *Show hours & pay* is on) plus a shift count. Clicking a card still opens
+  the shift editor. The staff-only filters (Scheduled only, This location only, Time off, Position,
+  name search) are hidden in this view; it works in **Week and Day** view (Month is unchanged). The
+  chosen view is remembered per manager (`phn_sched_filters.by`). Front-end only — it reads the same
+  `/schedule/week` data, grouping the existing `shifts` + `shift_jobs` by job-label in the browser
+  (`SCHED_ROLE_ORDER` / `roleOrderIndex` in `public/app.js`).
 - Each work shift is a **colour-coded block** — the whole block takes the assigned job's
   colour (white text), and every job keeps the **same colour everywhere**, so roles are
   easy to tell apart at a glance across the grid. A multi-job shift uses the first job's

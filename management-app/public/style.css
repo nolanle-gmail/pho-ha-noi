@@ -250,6 +250,16 @@ td.sched-name { font-size: .86rem; }
 .shift-time { font-weight: 700; font-size: .78rem; color: inherit; }
 .shift-away-loc { font-size: .72rem; color: var(--muted); }
 .shift-jobs { font-size: .74rem; font-weight: 600; color: inherit; margin-top: .15rem; line-height: 1.25; }
+/* View-by-role grid: cards show the staff name in place of the role; the first column
+   is the role with its weekly hour total, and each day cell counts who's on. */
+.shift-staffname { font-weight: 700; }
+.sched-role-name strong { font-size: .9rem; }
+.role-cell-count { font-size: .68rem; font-weight: 700; color: var(--muted); margin-bottom: .2rem; letter-spacing: .02em; }
+.sched-table.by-role .role-day-cell { vertical-align: top; }
+.sched-table.by-role .role-card { cursor: default; }
+.sched-table.by-role .role-card.editable { cursor: pointer; }
+.sched-table.by-role tr.role-row-empty .sched-role-name strong { color: var(--muted); font-weight: 600; }
+.sched-name-total.role-empty { color: var(--muted); font-weight: 600; font-style: italic; }
 .jchip { display: inline-block; font-size: .68rem; padding: .05rem .35rem; border-radius: 6px; font-weight: 700; border: 1px solid transparent; }
 .jchip.ok { background: #e6f4ea; color: #1e7e34; } .jchip.blue { background: #e7eefc; color: #2b5bd7; }
 .jchip.low { background: #fdecd8; color: #b4630b; } .jchip.gray { background: #eee; color: var(--muted); }

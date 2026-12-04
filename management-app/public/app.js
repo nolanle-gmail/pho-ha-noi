@@ -3648,6 +3648,20 @@ function schedGroup(label) {
   }
   return SCHED_OTHER;
 }
+// "View by role" grid: the fixed order the role rows appear in (owner's order, 2026-12-04).
+// A role here is the shift's assigned job-label (what shows under the time on a shift card) —
+// e.g. a shift tagged both Host and Leader groups under "Host, Leader". Labels not listed
+// here sort to the end (alphabetically). Matched case-insensitively against the shift label.
+const SCHED_ROLE_ORDER = [
+  'Assistant Manager', 'Leader', 'Host', 'Host, Leader', 'Cook', 'Line Cook', 'Cook Pho',
+  'Central Kitchen', 'Kitchen', 'Supply Delivery', 'Back Service', 'Food Runner', 'Server',
+  'Dish', 'Busser',
+];
+const roleOrderIndex = (label) => {
+  const n = String(label || '').toLowerCase().trim();
+  const i = SCHED_ROLE_ORDER.findIndex(r => r.toLowerCase() === n);
+  return i === -1 ? 999 : i;
+};
 const shiftWorkedHours = (s) => isLeaveShift(s) ? 0 : shiftHours(s.start_time, s.end_time);
 // Break rules: 10 min each; allowed once the shift is at least 3.5h (then as many
 // as the manager needs, each within the shift).
@@ -3680,7 +3694,7 @@ const fmtBreak = (b) => `${b.start_time || '—'}–${b.end_time || '—'}${b.la
 
 // Schedule view filters, remembered per viewer in this browser. showPay defaults on.
 function loadSchedFilters() {
-  const def = { scheduledOnly: false, thisLocOnly: false, role: '', showPay: true, timeOff: false, name: '' };
+  const def = { scheduledOnly: false, thisLocOnly: false, role: '', showPay: true, timeOff: false, name: '', by: 'staff' };
   try { return Object.assign(def, JSON.parse(localStorage.getItem('phn_sched_filters') || '{}')); }
   catch { return def; }
 }
@@ -3879,6 +3893,73 @@ async function renderLocSchedule() {
       </tr>`;
   }).join('');
 
+  // ── View by role ─────────────────────────────────────────────────────────
+  // A transpose of the grid: rows are ROLES (the shift's job-label), not staff.
+  // Every work shift at this location is bucketed by its job-label; each day cell
+  // lists that role's shifts for the day as time · staff name · break, and the first
+  // column shows the role with its total scheduled hours for the week (or day).
+  const byRole = F.by === 'role';
+  const roleKeyOf = (s) => (s.jobs && s.jobs.length) ? s.jobs.map(j => j.name).join(', ').trim() : 'No role set';
+  const roleMap = new Map();   // label → [{ s, name, rate }]
+  for (const st of data.staff) {
+    for (const s of st.shifts) {
+      if (!inThisLoc(s) || isLeaveShift(s)) continue;
+      if (dayMode && s.shift_date !== S.schedDay) continue;
+      const key = roleKeyOf(s);
+      if (!roleMap.has(key)) roleMap.set(key, []);
+      roleMap.get(key).push({ s, name: st.name, rate: Number(st.hourly_rate) || 0 });
+    }
+  }
+  // Always show the full standard role list (owner's order) as rows — even a role with
+  // zero shifts this week appears as an empty row, so an unstaffed role is obvious at a
+  // glance. Any shift whose label isn't on the standard list is appended after, alpha.
+  const presentByLc = new Map();   // lowercased label → { label, items }
+  for (const [label, items] of roleMap) presentByLc.set(label.toLowerCase().trim(), { label, items });
+  const orderedRoles = [];
+  const usedLc = new Set();
+  for (const r of SCHED_ROLE_ORDER) {
+    const lc = r.toLowerCase();
+    const hit = presentByLc.get(lc);
+    orderedRoles.push({ label: hit ? hit.label : r, items: hit ? hit.items : [] });
+    usedLc.add(lc);
+  }
+  [...presentByLc.entries()].filter(([lc]) => !usedLc.has(lc))
+    .sort((a, b) => a[1].label.localeCompare(b[1].label))
+    .forEach(([, v]) => orderedRoles.push({ label: v.label, items: v.items }));
+  const roleTotH = [...roleMap.values()].reduce((t, items) => t + items.reduce((a, it) => a + shiftWorkedHours(it.s), 0), 0);
+  const rolesStaffed = orderedRoles.filter(r => r.items.length).length;
+  const roleCard = (item) => {
+    const s = item.s;
+    const c = s.jobs.length ? jobColor(s.jobs[0].name) : null;
+    const style = c ? ` style="background:${c.bg};border-color:${c.bd}"` : '';
+    const draft = s.published === 0;
+    const brk = (s.breaks && s.breaks.length)
+      ? `<div class="shift-breaks">${s.breaks.map(b => `<span class="brk-chip" title="Break">☕ ${esc(fmtBreak(b))}</span>`).join('')}</div>` : '';
+    return `<div class="shift-card role-card${canEdit ? ' editable' : ''}${c ? ' has-job' : ''}${draft ? ' draft' : ''}"${style} data-shift="${s.id}" data-sname="${esc((item.name || '').toLowerCase())}">
+        <div class="shift-time">${to12h(s.start_time)}–${to12h(s.end_time)}${draft ? ' <span class="draft-tag" title="Not published — staff can’t see this yet">Draft</span>' : ''}</div>
+        <div class="shift-jobs shift-staffname">${esc(item.name)}</div>
+        ${brk}
+      </div>`;
+  };
+  const roleRows = orderedRoles.map(({ label, items }) => {
+    const weekH = items.reduce((t, it) => t + shiftWorkedHours(it.s), 0);
+    const pay = items.reduce((t, it) => t + shiftWorkedHours(it.s) * it.rate, 0);
+    const n = items.length;
+    const unlisted = roleOrderIndex(label) === 999;
+    const empty = n === 0;
+    const totLine = `<div class="sched-name-total${empty ? ' role-empty' : ''}" title="Total scheduled hours for ${esc(label)} this ${dayMode ? 'day' : 'week'}">${empty ? 'nobody scheduled' : `${weekH.toFixed(2)} hrs${F.showPay ? ` / $${pay.toFixed(2)}` : ''}`}</div>`;
+    const dayCell = (d) => {
+      const ds = items.filter(it => it.s.shift_date === d).sort((a, b) => (a.s.start_time || '').localeCompare(b.s.start_time || ''));
+      const dayH = ds.reduce((t, it) => t + shiftWorkedHours(it.s), 0);
+      const head = ds.length ? `<div class="role-cell-count" title="${ds.length} on shift · ${fmtH(dayH)}h">${ds.length} · ${fmtH(dayH)}h</div>` : '';
+      return `<td class="sched-cell role-day-cell">${head}${ds.map(roleCard).join('')}</td>`;
+    };
+    return `<tr data-rrow="1" class="${empty ? 'role-row-empty' : ''}">
+        <td class="sched-name sched-role-name"><div class="sched-name-row"><strong>${esc(label)}</strong>${unlisted ? ' <span class="badge gray" title="Not in the standard role list">other</span>' : ''} <span class="badge ${empty ? 'gray' : 'blue'}">${n} ${n === 1 ? 'shift' : 'shifts'}</span></div>${totLine}</td>
+        ${viewDays.map(dayCell).join('')}
+      </tr>`;
+  }).join('');
+
   $('locBody').innerHTML = `
     <div class="sched-sticky-top">
     <div class="row-between sched-head">
@@ -3897,14 +3978,17 @@ async function renderLocSchedule() {
       ⟳ Auto-copy this schedule to next week, every week
     </label>` : ''}
     <div class="sched-filters">
-      <label class="chk" title="Hide staff with no scheduled hours in this view."><input type="checkbox" id="fScheduled" ${F.scheduledOnly ? 'checked' : ''}/> Scheduled only</label>
-      <label class="chk" title="Show only shifts at this location; hide shifts staff work at other locations."><input type="checkbox" id="fThisLoc" ${F.thisLocOnly ? 'checked' : ''}/> This location only</label>
-      <label class="chk" title="Show total hours and pay under each name."><input type="checkbox" id="fShowPay" ${F.showPay ? 'checked' : ''}/> Show hours &amp; pay</label>
-      <label class="chk" title="Show only staff scheduled as time off (PTO, Paid Sick Leave or Unpaid Time Off), and list pending time-off requests awaiting approval."><input type="checkbox" id="fTimeOff" ${F.timeOff ? 'checked' : ''}/> Time off &amp; requests</label>
+      <label class="sched-filter-role" title="Group the grid by staff member (one row per person) or by role (one row per role, listing who covers it each day)">View <select id="fBy"><option value="staff" ${!byRole ? 'selected' : ''}>By staff</option><option value="role" ${byRole ? 'selected' : ''}>By role</option></select></label>
+      ${!byRole ? `<label class="chk" title="Hide staff with no scheduled hours in this view."><input type="checkbox" id="fScheduled" ${F.scheduledOnly ? 'checked' : ''}/> Scheduled only</label>
+      <label class="chk" title="Show only shifts at this location; hide shifts staff work at other locations."><input type="checkbox" id="fThisLoc" ${F.thisLocOnly ? 'checked' : ''}/> This location only</label>` : ''}
+      <label class="chk" title="Show total hours and pay under each ${byRole ? 'role' : 'name'}."><input type="checkbox" id="fShowPay" ${F.showPay ? 'checked' : ''}/> Show hours &amp; pay</label>
+      ${!byRole ? `<label class="chk" title="Show only staff scheduled as time off (PTO, Paid Sick Leave or Unpaid Time Off), and list pending time-off requests awaiting approval."><input type="checkbox" id="fTimeOff" ${F.timeOff ? 'checked' : ''}/> Time off &amp; requests</label>
       <label class="sched-filter-role">Position <select id="fRole"><option value="">All positions</option>${positionsPresent.map(r => `<option value="${esc(r)}" ${F.role === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select></label>
-      <label class="sched-filter-role" title="Jump to a staff member by name">🔎 <input type="search" id="fName" placeholder="Search name…" value="${esc(F.name || '')}" autocomplete="off" style="width:9.5rem" /></label>
-      ${anyFilter ? '<button class="btn sm ghost" id="fClear" title="Clear all filters">Clear</button>' : ''}
-      <span class="sched-filter-total" title="Totals for the staff shown — hours and pay include paid leave (Paid Sick Leave + PTO); Unpaid Time Off is not counted">Showing <strong id="schShownCount">${shownStaff.length}</strong> of ${data.staff.length} · <strong>${totH.toFixed(2)} hrs</strong>${totLeave > 0 ? ` <span class="sched-leave-inc">(${totLeave.toFixed(2)} paid leave)</span>` : ''} · <strong>$${totPay.toFixed(2)}</strong></span>
+      <label class="sched-filter-role" title="Jump to a staff member by name">🔎 <input type="search" id="fName" placeholder="Search name…" value="${esc(F.name || '')}" autocomplete="off" style="width:9.5rem" /></label>` : ''}
+      ${(!byRole && anyFilter) ? '<button class="btn sm ghost" id="fClear" title="Clear all filters">Clear</button>' : ''}
+      ${byRole
+        ? `<span class="sched-filter-total" title="Roles with at least one shift this ${dayMode ? 'day' : 'week'}, out of all role rows shown, and their combined scheduled hours">Showing <strong>${rolesStaffed}</strong> of ${orderedRoles.length} roles staffed · <strong>${roleTotH.toFixed(2)} hrs</strong></span>`
+        : `<span class="sched-filter-total" title="Totals for the staff shown — hours and pay include paid leave (Paid Sick Leave + PTO); Unpaid Time Off is not counted">Showing <strong id="schShownCount">${shownStaff.length}</strong> of ${data.staff.length} · <strong>${totH.toFixed(2)} hrs</strong>${totLeave > 0 ? ` <span class="sched-leave-inc">(${totLeave.toFixed(2)} paid leave)</span>` : ''} · <strong>$${totPay.toFixed(2)}</strong></span>`}
     </div>
     ${canEdit ? (data.unpublished_count > 0 ? `<div class="sched-publish-bar">
       <span>📝 <strong>${data.unpublished_count}</strong> unpublished ${data.unpublished_count === 1 ? 'shift' : 'shifts'} this week — staff can't see ${data.unpublished_count === 1 ? 'it' : 'them'} until you publish.</span>
@@ -3915,11 +3999,13 @@ async function renderLocSchedule() {
     </div>` : '')) : ''}
     </div>
     ${timeOffPanel}
-    <div class="table-wrap sched-wrap"><table class="sched-table"><thead><tr>
-      <th class="sched-name">Staff</th>
+    <div class="table-wrap sched-wrap"><table class="sched-table${byRole ? ' by-role' : ''}"><thead><tr>
+      <th class="sched-name">${byRole ? 'Roles' : 'Staff'}</th>
       ${viewDays.map((d) => `<th class="${d === (data.today || todayIso()) ? 'is-today' : ''}">${WD[(new Date(d + 'T00:00:00').getDay() + 6) % 7]}<div class="sched-date">${fmtDay(d)}</div></th>`).join('')}
     </tr></thead><tbody>
-      ${shownStaff.length ? staffRows : `<tr><td colspan="${colspan}" class="empty">${data.staff.length ? 'No staff match the current filters. <button class="btn sm ghost" id="fClear2">Clear filters</button>' : 'No staff assigned to this location. Add or assign staff in the Staff section first.'}</td></tr>`}
+      ${byRole
+        ? roleRows
+        : (shownStaff.length ? staffRows : `<tr><td colspan="${colspan}" class="empty">${data.staff.length ? 'No staff match the current filters. <button class="btn sm ghost" id="fClear2">Clear filters</button>' : 'No staff assigned to this location. Add or assign staff in the Staff section first.'}</td></tr>`)}
     </tbody></table></div>
     <p class="sub" style="color:var(--muted);margin-top:.6rem;font-size:.8rem">Complexity: <span class="badge ok">low</span> <span class="badge blue">medium</span> <span class="badge low">high</span>. Limits: <strong>${DAILY_MAX}h/day</strong>, <strong>${WEEKLY_MAX}h/week</strong> — over-limit shifts are flagged ⚠ (approve an exception when editing). Click a shift to edit; use + to add.</p>`;
 
@@ -3934,11 +4020,12 @@ async function renderLocSchedule() {
     $('wkToday').onclick = () => { S.schedWeek = null; renderLocSchedule(); };
   }
   const saveF = () => { try { localStorage.setItem('phn_sched_filters', JSON.stringify(F)); } catch { /* ignore */ } renderLocSchedule(); };
-  $('fScheduled').onchange = (e) => { F.scheduledOnly = e.target.checked; saveF(); };
-  $('fThisLoc').onchange = (e) => { F.thisLocOnly = e.target.checked; saveF(); };
+  if ($('fBy')) $('fBy').onchange = (e) => { F.by = e.target.value; saveF(); };
+  if ($('fScheduled')) $('fScheduled').onchange = (e) => { F.scheduledOnly = e.target.checked; saveF(); };
+  if ($('fThisLoc')) $('fThisLoc').onchange = (e) => { F.thisLocOnly = e.target.checked; saveF(); };
   $('fShowPay').onchange = (e) => { F.showPay = e.target.checked; saveF(); };
   if ($('fTimeOff')) $('fTimeOff').onchange = (e) => { F.timeOff = e.target.checked; saveF(); };
-  $('fRole').onchange = (e) => { F.role = e.target.value; saveF(); };
+  if ($('fRole')) $('fRole').onchange = (e) => { F.role = e.target.value; saveF(); };
   const clearF = () => { F.scheduledOnly = false; F.thisLocOnly = false; F.role = ''; F.timeOff = false; F.name = ''; saveF(); };
   if ($('fClear')) $('fClear').onclick = clearF;
   if ($('fClear2')) $('fClear2').onclick = clearF;
