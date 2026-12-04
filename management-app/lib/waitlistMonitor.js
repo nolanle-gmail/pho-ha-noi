@@ -9,6 +9,7 @@
 // floor-plan data reads 0% free, so its guests are never auto-cleared — staff clear them by hand.
 const db = require('./../db/database');
 const { notify } = require('../routes/messages');
+const { logOpsAlert } = require('./opsAlerts');
 
 const WL_URL = (process.env.WAITLIST_URL || 'https://pho-ha-noi-waitlist.fly.dev').replace(/\/+$/, '');
 const KEY = process.env.FLOORPLAN_SERVICE_KEY || 'dev-floorplan-key';
@@ -51,16 +52,23 @@ function evaluateParties(parties, opts = {}) {
   return out;
 }
 
-// App-message Nha Le about the parties that were cleared (NO SMS — owner's request 2026-10-27).
+// Record each auto-cleared guest in the ops Alerts Log (Reports → Alerts Log) instead of messaging
+// Nha Le (owner, 2026-12-04 — his inbox was flooded; leadership reviews the log instead). One row
+// per cleared guest so it filters cleanly by location and date. No message, no SMS. (Function name
+// and return shape kept so the sweep's result is unchanged.)
 function notifyNhaLe(cleared) {
   if (!cleared || !cleared.length) return { notified: 0 };
-  const nha = nhaLe(), sender = sysSender();
-  if (!nha || !sender) return { notified: 0 };
-  const byLoc = {};
-  for (const c of cleared) { const k = shortLoc(c.location_name) || ('Location ' + c.location_id); (byLoc[k] = byLoc[k] || []).push(c); }
-  const lines = Object.entries(byLoc).map(([loc, cs]) => `${loc}: ${cs.map(c => `${c.guest_name || 'Guest'} (${c.waited}m${c.party_size ? ', ' + c.party_size + 'p' : ''}) — ${c.reason}`).join('; ')}`);
-  const body = `Auto-cleared ${cleared.length} guest${cleared.length === 1 ? '' : 's'} from the waitlist (likely no-shows):\n${lines.join('\n')}`;
-  try { notify(sender, nha.id, 'Waitlist: guests auto-cleared', body); } catch { /* best-effort */ }
+  for (const c of cleared) {
+    const loc = shortLoc(c.location_name) || ('Location ' + c.location_id);
+    try {
+      logOpsAlert({
+        category: 'waitlist', type: 'Waitlist auto-clear', locationId: c.location_id || null,
+        staffId: null, staffName: c.guest_name || 'Guest',
+        subject: 'Waitlist: guest auto-cleared',
+        body: `${c.guest_name || 'Guest'}${c.party_size ? ` (party of ${c.party_size})` : ''} auto-cleared from the ${loc} waitlist — ${c.reason}.`,
+      });
+    } catch { /* best-effort */ }
+  }
   return { notified: cleared.length };
 }
 

@@ -446,9 +446,10 @@ service key — every **5 min** and **auto-marks a waiting party `left`** on a *
 
 Removal is cross-app: the monitor calls the Waitlist app's new **`PUT /api/wl-feed/left/:id`** (service
 key), which flips a still-`waiting` row to `left`, logs `party_left` (reason + `by: Waitlist watchdog`)
-and broadcasts so every board drops the guest at once. After a sweep, **Nha Le** (`name LIKE 'Nha Le%'`)
-gets **one app message** listing who was cleared and why — **app only, no SMS** (owner's call). Thresholds
-are all env-tunable; the decision logic (`evaluateParties`) is pure/injectable for tests.
+and broadcasts so every board drops the guest at once. Each auto-cleared guest is now recorded in the
+**ops Alerts Log** (Reports → Alerts Log, category `waitlist`) rather than messaged to Nha Le — his inbox
+was flooded (2026-12-04); it's still **no SMS**. Thresholds are all env-tunable; the decision logic
+(`evaluateParties`) is pure/injectable for tests.
 
 ```mermaid
 erDiagram
@@ -764,11 +765,29 @@ work the other), handles overnight shifts, and is **idempotent** (`UNIQUE(user, 
 No-shows surface as their own type on **Reports → Attendance** (KPI, by-staff column, filter chip,
 export).
 
+### Alerts Log
+
+**One searchable home for operational alerts (2026-12-04).** Every operational alert now lands in a
+durable `ops_alerts` table and is reviewed at **Reports → Alerts Log** (`GET /reports/ops-alerts`,
+`REPORTS` cap), instead of being copied into the central contact's (Nha Le's) inbox — which had grown
+to ~200 messages/day. It captures three streams, tagged by **category**: **`timeclock`** (every
+`notifyLeaders` alert — missed / early / auto clock-out, no-show, late, break escalation, duplicate /
+unscheduled punch, worked-hours disputes), **`waitlist`** (each watchdog auto-clear, one row per guest),
+and **`distribution`** (new order + cancellation-request notices — these *still also message* the
+fulfilment contact, since acting on an order is a job, not noise). Each row stores the local
+**`alert_date`**, the **staff member it's about** (`staff_id` / `staff_name`; the guest name for waitlist
+rows), the **location**, the alert **type**, and the full message **body**. The screen filters by
+**date range**, **staff / guest name**, **category** and **type**, shows per-type and per-category counts,
+and exports **CSV / Excel**. Access follows the other reports: **Owner, Advanced Admin, Admin and
+managers** (the `reports` cap) — a store **manager sees only their own location**, while admins / exec see
+all (or filter by location). Written best-effort by `lib/opsAlerts.js` `logOpsAlert()` so a logging hiccup
+never blocks the alert itself. <a id="alerts-log"></a>
+
 **End-of-day worked-hours sign-off (2026-10-23).** Everyone reviews and confirms their worked hours at
 the end of their day. **My Hours** shows a **Review** state per completed day — **Confirm** (signs it off
 correct) or **Report issue** (flags it) — plus a banner counting days that still need sign-off. Reporting
-an issue messages the location's **manager + shift lead** (and the central contact, Nha Le) via
-`notifyLeaders` (**in-app message, no SMS**) with the
+an issue messages the location's **manager + shift lead** via
+`notifyLeaders` (**in-app message, no SMS**; also recorded in the Alerts Log) with the
 clocked-vs-scheduled totals and an optional note, so they review and correct it on the Time Clock /
 Timesheet. State lives on `time_entries` (`hours_confirmed` / `hours_disputed` + `_at`); a day split
 across locations signs off together. Three nudges so nobody forgets: **(1)** the kiosk **clock-out** (end
@@ -2383,12 +2402,20 @@ clocked out"* notice — are sent **from a location leader** (a manager, or the 
 system sender), not from the staffer to themselves. The messaging layer drops self-messages, so
 sending them from a real leader is what makes them land in the staff member's inbox and push.
 Every leader alert here (missed / early / unscheduled clock-in, auto clock-out, no-show, break
-escalation, worked-hours disputes, and the day-task verify / morning re-check reminders) goes to
-**everyone at the location with the `manage` cap — managers, assistant/kitchen managers AND shift
-leads**, not just the store manager — **and a copy also goes to the central operations contact
-(Nha Le)**, so one person sees every store's issues. These manager alerts are **in-app messages
-only for now — no SMS** (owner's request, 2026-11-21; `notifyLeaders` CCs `centralContact()` and no
-longer texts). Staff-facing SMS reminders (e.g. break-return) are unchanged.
+escalation, worked-hours disputes) goes to **everyone at the location with the `manage` cap —
+managers, assistant/kitchen managers AND shift leads**, not just the store manager. These manager
+alerts are **in-app messages only for now — no SMS** (owner's request, 2026-11-21). Staff-facing SMS
+reminders (e.g. break-return) are unchanged. The once-a-day **day-task verify / morning re-check**
+reminders still also go to the central contact (Nha Le); the per-alert notices below do not.
+
+**The central contact is no longer CC'd on every alert — there's an Alerts Log instead (2026-12-04).**
+Nha Le used to get a copy of **every** store's every manager alert, which flooded his inbox (~200/day,
+≈2,800 in a fortnight). Those per-alert copies were removed: `notifyLeaders` now messages only the
+location's leaders **and writes every alert to a durable, searchable `ops_alerts` log** (plus the
+waitlist auto-clears and distribution order/cancellation notices). Leadership reviews them in
+**Reports → Alerts Log** — see [Alerts Log](#alerts-log). Distribution order/cancellation notices still
+message the fulfilment contact too (they're an actionable job, not noise); only the timeclock and
+waitlist floods became log-only.
 
 **Unscheduled clock-in (a substitute).** Someone can clock in even with **no shift today** — e.g.
 covering for a sick coworker. They confirm the "not scheduled today" prompt, get clocked in, and

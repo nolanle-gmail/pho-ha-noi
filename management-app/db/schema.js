@@ -957,6 +957,28 @@ function migrate() {
     CREATE INDEX IF NOT EXISTS idx_te_breaks ON time_entry_breaks(time_entry_id);
     CREATE INDEX IF NOT EXISTS idx_te_breaks_open ON time_entry_breaks(break_in_at);
 
+    -- Ops/manager alert log. Every operational alert (timeclock exceptions, waitlist auto-clears,
+    -- distribution order/cancellation notices) is written here so leadership can review them in one
+    -- searchable place (Reports → Alerts Log) instead of each one flooding Nha Le's inbox. alert_date
+    -- is the local date (store timezone) for easy date-range filtering; staff_id / staff_name is the
+    -- staff member the alert is about (null for guest/waitlist alerts).
+    CREATE TABLE IF NOT EXISTS ops_alerts (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at  TEXT DEFAULT (datetime('now')),
+      alert_date  TEXT,
+      category    TEXT,
+      type        TEXT,
+      location_id INTEGER,
+      staff_id    INTEGER,
+      staff_name  TEXT,
+      subject     TEXT,
+      body        TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ops_alerts_date ON ops_alerts(alert_date);
+    CREATE INDEX IF NOT EXISTS idx_ops_alerts_staff ON ops_alerts(staff_id);
+    CREATE INDEX IF NOT EXISTS idx_ops_alerts_loc ON ops_alerts(location_id);
+    CREATE INDEX IF NOT EXISTS idx_ops_alerts_cat ON ops_alerts(category);
+
     -- One row per waitlist guest we've already alerted Nha Le about (waiting > 30 min), so the
     -- monitor texts/messages once per guest, not every sweep. wl_entry_id = the waitlist app's row id.
     CREATE TABLE IF NOT EXISTS waitlist_over30_alerts (

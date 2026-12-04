@@ -1100,6 +1100,52 @@ const check = (name, ok, detail = '') => {
     check('break-compliance counts the missed and the long break for the staffer', !!bcMine && bcMine.missed >= 1 && bcMine.long >= 1, JSON.stringify(bcMine || null));
     check('break-compliance lists a missed-break incident with its scheduled time', (bcomp.incidents || []).some(i => i.user_id === bEmp.id && i.type === 'missed' && i.time === '14:00'));
 
+    // ── Alerts Log: ops alerts are archived (not flooded to Nha Le), searchable by date/staff/type ──
+    {
+      const _ldb = require('../db/database');
+      const tmcA = require('../routes/timeclock');
+      const nha = _ldb.prepare("SELECT id FROM users WHERE is_active=1 AND name LIKE 'Nha Le%' ORDER BY id LIMIT 1").get();
+      // A fresh staffer at loc1 with a PUBLISHED shift YESTERDAY and no clock-in → a guaranteed no-show.
+      const nsName = 'ZZ Alertlog NoShow';
+      _ldb.prepare("DELETE FROM users WHERE name=?").run(nsName);
+      const nsU = Number(_ldb.prepare("INSERT INTO users (name, role, location_id, is_active, email, password_hash, employee_code) VALUES (?, 'server', ?, 1, ?, 'x', ?)")
+        .run(nsName, loc1, 'zzalertlog+' + Date.now() + '@x.invalid', 'ZZAL' + String(Date.now()).slice(-6)).lastInsertRowid);
+      const yest = (() => { const x = new Date(bToday + 'T12:00:00'); x.setDate(x.getDate() - 1); return x.toISOString().slice(0, 10); })();
+      _ldb.prepare("INSERT INTO shifts (user_id, location_id, shift_date, start_time, end_time, kind, published) VALUES (?,?,?,?,?, 'work', 1)").run(nsU, loc1, yest, '09:00', '17:00');
+      const nhaMsgBefore = nha ? _ldb.prepare("SELECT COUNT(*) c FROM message_recipients mr JOIN messages m ON m.id=mr.message_id WHERE mr.user_id=? AND m.subject='No-show'").get(nha.id).c : 0;
+      tmcA.sweepNoShows();
+      const logRow = _ldb.prepare("SELECT * FROM ops_alerts WHERE staff_id=? AND type='No-show' ORDER BY id DESC LIMIT 1").get(nsU);
+      check('timeclock alert is written to the Alerts Log', !!logRow && logRow.category === 'timeclock' && logRow.location_id === loc1 && /did not show up/i.test(logRow.body || ''), JSON.stringify(logRow && { cat: logRow.category, loc: logRow.location_id }));
+      const nhaMsgAfter = nha ? _ldb.prepare("SELECT COUNT(*) c FROM message_recipients mr JOIN messages m ON m.id=mr.message_id WHERE mr.user_id=? AND m.subject='No-show'").get(nha.id).c : 0;
+      check('Nha Le is NO LONGER CC’d on the alert (only the Alerts Log has it)', nhaMsgAfter === nhaMsgBefore, `${nhaMsgBefore}->${nhaMsgAfter}`);
+
+      // Endpoint: owner (sees all) can read + filter by staff name, type and category.
+      const al = await j(await fetch(base + `/api/reports/ops-alerts?start=${yest}&end=${bToday}&staff=Alertlog`, { headers: H(token) }));
+      check('alerts-log endpoint returns the logged alert, filtered by staff name', Array.isArray(al.rows) && al.rows.some(r => r.staff_id === nsU && r.type === 'No-show') && al.total >= 1, JSON.stringify({ total: al.total, got: al.rows.length }));
+      check('alerts-log endpoint reports available types/categories for the filters', Array.isArray(al.types) && al.types.includes('No-show') && Array.isArray(al.categories) && al.categories.includes('timeclock'), JSON.stringify({ types: al.types, cats: al.categories }));
+      const alCat = await j(await fetch(base + `/api/reports/ops-alerts?start=${yest}&end=${bToday}&category=waitlist&staff=Alertlog`, { headers: H(token) }));
+      check('alerts-log category filter excludes non-matching alerts', !alCat.rows.some(r => r.staff_id === nsU), 'rows=' + alCat.rows.length);
+
+      // Location scoping: seed a loc2 alert; a store manager at loc1 must NOT see it, the owner must.
+      const mkName = 'ZZ Alertlog Loc2';
+      _ldb.prepare("INSERT INTO ops_alerts (alert_date, category, type, location_id, staff_id, staff_name, subject, body) VALUES (?,?,?,?,?,?,?,?)")
+        .run(bToday, 'timeclock', 'Late', loc2, null, mkName, 'Late', 'seeded loc2 alert for scoping test');
+      const ownerSees = await j(await fetch(base + `/api/reports/ops-alerts?start=${yest}&end=${bToday}&staff=Alertlog%20Loc2`, { headers: H(token) }));
+      const mgrSees = await j(await fetch(base + `/api/reports/ops-alerts?start=${yest}&end=${bToday}&staff=Alertlog%20Loc2`, { headers: H(mgr.token) }));
+      check('alerts-log: owner sees a loc2 alert, a loc1 manager does not (scoped)', ownerSees.rows.some(r => r.staff_name === mkName) && !mgrSees.rows.some(r => r.staff_name === mkName), JSON.stringify({ owner: ownerSees.rows.length, mgr: mgrSees.rows.length }));
+
+      // Gating: a plain employee (no reports cap) is blocked.
+      const alForbid = await fetch(base + '/api/reports/ops-alerts', { headers: H(emp.token) });
+      check('alerts-log endpoint requires the reports cap (employee 403)', alForbid.status === 403, 'status=' + alForbid.status);
+
+      // Cleanup.
+      _ldb.prepare("DELETE FROM ops_alerts WHERE staff_id=? OR staff_name IN (?,?)").run(nsU, mkName, nsName);
+      _ldb.prepare("DELETE FROM no_shows WHERE user_id=?").run(nsU);
+      for (const m of _ldb.prepare("SELECT id FROM messages WHERE subject='No-show' AND sender_id=?").all(nsU)) { _ldb.prepare("DELETE FROM message_recipients WHERE message_id=?").run(m.id); _ldb.prepare("DELETE FROM messages WHERE id=?").run(m.id); }
+      _ldb.prepare("DELETE FROM shifts WHERE user_id=?").run(nsU);
+      _ldb.prepare("DELETE FROM users WHERE id=?").run(nsU);
+    }
+
     // ── Worked-hours end-of-day sign-off (confirm / dispute / reminder + kiosk popups) ──────────
     // Use a plain employee (not a manage-cap leader) so a dispute has a distinct manager to message.
     const tmc2 = require('../routes/timeclock');
@@ -2455,12 +2501,19 @@ const check = (name, ok, detail = '') => {
       // Just under the 35% free line → stays regardless of wait.
       d = wm.evaluateParties([mk(5, 200)], { availabilityFor: () => 34 });
       check('34% free (just under) → stays regardless of wait', d.length === 0, JSON.stringify(d.map(x => [x.id, x.reason])));
-      // notifyNhaLe sends ONE app message (no SMS) about the cleared guests.
-      const msgBefore = wdb.prepare("SELECT COUNT(*) c FROM messages WHERE subject='Waitlist: guests auto-cleared'").get().c;
-      const nres = wm.notifyNhaLe([{ id: 1, location_id: loc1, location_name: 'Pho Ha Noi — Smoke', guest_name: 'ZZ Gone', party_size: 3, waited: 40, reason: 'weekday — waited 40 min' }]);
-      const wmsg = nhaW && wdb.prepare("SELECT m.id FROM messages m JOIN message_recipients r ON r.message_id=m.id WHERE r.user_id=? AND m.subject='Waitlist: guests auto-cleared' ORDER BY m.id DESC LIMIT 1").get(nhaW.id);
-      check('Nha Le gets a single auto-cleared app message', nres.notified === 1 && !!wmsg && wdb.prepare("SELECT COUNT(*) c FROM messages WHERE subject='Waitlist: guests auto-cleared'").get().c === msgBefore + 1, JSON.stringify({ nres, wmsg }));
-      if (wmsg) { wdb.prepare("DELETE FROM message_recipients WHERE message_id=?").run(wmsg.id); wdb.prepare("DELETE FROM messages WHERE id=?").run(wmsg.id); }
+      // Auto-cleared guests are now LOGGED to the ops Alerts Log (one row per guest), NOT messaged to
+      // Nha Le (his inbox was flooded). Assert a log row is written and NO waitlist message is sent.
+      const msgBefore = wdb.prepare("SELECT COUNT(*) c FROM messages WHERE subject LIKE 'Waitlist:%'").get().c;
+      const logBefore = wdb.prepare("SELECT COUNT(*) c FROM ops_alerts WHERE category='waitlist'").get().c;
+      const nres = wm.notifyNhaLe([{ id: 1, location_id: loc1, location_name: 'Pho Ha Noi — Smoke', guest_name: 'ZZ Gone', party_size: 3, waited: 40, reason: '40% tables free & waited 40 min' }]);
+      const logRow = wdb.prepare("SELECT * FROM ops_alerts WHERE category='waitlist' AND staff_name='ZZ Gone' ORDER BY id DESC LIMIT 1").get();
+      check('waitlist auto-clear is written to the Alerts Log (not messaged to Nha Le)',
+        nres.notified === 1
+        && !!logRow && logRow.location_id === loc1 && /auto-cleared/i.test(logRow.body || '')
+        && wdb.prepare("SELECT COUNT(*) c FROM ops_alerts WHERE category='waitlist'").get().c === logBefore + 1
+        && wdb.prepare("SELECT COUNT(*) c FROM messages WHERE subject LIKE 'Waitlist:%'").get().c === msgBefore,
+        JSON.stringify({ nres, logRow: logRow && { loc: logRow.location_id, name: logRow.staff_name } }));
+      if (logRow) wdb.prepare("DELETE FROM ops_alerts WHERE id=?").run(logRow.id);
     }
 
     // ── Waitlist front-desk board: employee-code validation (service key) ──

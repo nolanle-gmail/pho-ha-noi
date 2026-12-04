@@ -638,4 +638,38 @@ router.get('/shift-detail', requireRole(ROLES.REPORTS), (req, res) => {
   res.json({ start, end, location_id: locId ? Number(locId) : null, totals: T, staff });
 });
 
+// ── Alerts Log ───────────────────────────────────────────────────────────────
+// The searchable archive of operational alerts (timeclock exceptions, waitlist auto-clears,
+// distribution order/cancellation notices) that used to flood Nha Le's inbox. Filter by date
+// range (on the local alert_date), staff name, category and type; managers are scoped to their
+// own location, admins/exec see all (or filter by location_id). Newest first, capped.
+const OPS_ALERT_CAP = 3000;
+router.get('/ops-alerts', requireRole(ROLES.REPORTS), (req, res) => {
+  const { locId } = scope(req);
+  const { start, end } = dateRange(req);
+  const conds = ['a.alert_date>=?', 'a.alert_date<=?'], args = [start, end];
+  if (locId) { conds.push('a.location_id=?'); args.push(locId); }
+  if (req.query.category) { conds.push('a.category=?'); args.push(String(req.query.category)); }
+  if (req.query.type) { conds.push('a.type=?'); args.push(String(req.query.type)); }
+  const staffQ = String(req.query.staff || '').trim();
+  if (staffQ) { conds.push('a.staff_name LIKE ?'); args.push('%' + staffQ + '%'); }
+  const where = conds.join(' AND ');
+  const total = db.prepare(`SELECT COUNT(*) c FROM ops_alerts a WHERE ${where}`).get(...args).c;
+  const rows = db.prepare(`SELECT a.id, a.created_at, a.alert_date, a.category, a.type, a.location_id, a.staff_id, a.staff_name,
+      a.subject, a.body, l.name AS location
+    FROM ops_alerts a LEFT JOIN locations l ON l.id=a.location_id
+    WHERE ${where} ORDER BY a.created_at DESC, a.id DESC LIMIT ${OPS_ALERT_CAP}`).all(...args);
+  // Breakdown by type + by category over the (filtered) set, for the summary tiles.
+  const byType = db.prepare(`SELECT COALESCE(a.type,'(none)') type, COUNT(*) c FROM ops_alerts a WHERE ${where} GROUP BY a.type ORDER BY c DESC`).all(...args);
+  const byCategory = db.prepare(`SELECT COALESCE(a.category,'(none)') category, COUNT(*) c FROM ops_alerts a WHERE ${where} GROUP BY a.category ORDER BY c DESC`).all(...args);
+  // The distinct types/categories that exist at all (for the filter dropdowns), ignoring current filters.
+  const allTypes = db.prepare(`SELECT DISTINCT type FROM ops_alerts WHERE type IS NOT NULL ORDER BY type`).all().map(r => r.type);
+  const allCategories = db.prepare(`SELECT DISTINCT category FROM ops_alerts WHERE category IS NOT NULL ORDER BY category`).all().map(r => r.category);
+  res.json({
+    start, end, location_id: locId ? Number(locId) : null,
+    total, returned: rows.length, truncated: total > rows.length,
+    by_type: byType, by_category: byCategory, types: allTypes, categories: allCategories, rows,
+  });
+});
+
 module.exports = router;

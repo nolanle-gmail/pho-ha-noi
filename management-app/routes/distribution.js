@@ -11,6 +11,7 @@ const { auditLog } = require('../lib/audit');
 const { receiveLot, consumeFIFO } = require('../lib/lots');
 const { parseScan, logScan } = require('../lib/barcode');
 const { notify } = require('./messages');
+const { logOpsAlert } = require('../lib/opsAlerts');
 
 const router = express.Router();
 router.use(verifyToken);
@@ -280,11 +281,13 @@ router.post('/order', requireRole(ROLES.OPS), (req, res) => {
     try {
       // TESTING: route to Nolan Le; falls back to the fulfilment team when he isn't set up.
       const recipient = testNotifyUser() || fulfillmentContact();
-      if (recipient) {
-        const pri = priority !== 'standard' ? ` · priority: ${priority.toUpperCase()}` : '';
-        notify(req.user.id, recipient.id, `New ${hub.name} order ${orderNo}${pri}`,
-          `${(store && store.name) || 'A store'} placed order ${orderNo} to ${hub.name} — ${created} item${created === 1 ? '' : 's'}${pri}.\n${summary.join('\n')}`);
-      }
+      const pri = priority !== 'standard' ? ` · priority: ${priority.toUpperCase()}` : '';
+      const subj = `New ${hub.name} order ${orderNo}${pri}`;
+      const body = `${(store && store.name) || 'A store'} placed order ${orderNo} to ${hub.name} — ${created} item${created === 1 ? '' : 's'}${pri}.\n${summary.join('\n')}`;
+      if (recipient) notify(req.user.id, recipient.id, subj, body);
+      // Also record it in the ops Alerts Log (the fulfilment contact still gets the message above —
+      // distribution orders are an actionable job, not inbox noise).
+      try { logOpsAlert({ category: 'distribution', type: 'New order', locationId: locId, staffId: req.user.id, subject: subj, body }); } catch { /* best-effort */ }
     } catch { /* notify is best-effort */ }
   }
   res.json({ success: true, created, order_no: orderNo, priority, hub: { id: hub.id, name: hub.name, type: hub.type } });
@@ -463,8 +466,10 @@ function notifyCancelRequest(req, d, hub) {
     const nha = fulfillmentContact();
     const store = db.prepare(`SELECT name FROM locations WHERE id=?`).get(d.to_location_id);
     const tag = d.order_no || ('order ' + d.id);
-    if (nha) notify(req.user.id, nha.id, `Cancellation requested · ${tag}`,
-      `${(store && store.name) || 'A store'} is asking to cancel a SHIPPED item: ${d.item_name} (${r3(d.shipped_qty || d.ck_qty)} ${d.unit || ''}) on ${tag}, from ${hub ? hub.name : 'the hub'}.${d.cancel_reason ? '\nReason: ' + d.cancel_reason : ''}\nReview it on the hub's Distribution board — Recall & cancel, or Decline.`);
+    const subj = `Cancellation requested · ${tag}`;
+    const body = `${(store && store.name) || 'A store'} is asking to cancel a SHIPPED item: ${d.item_name} (${r3(d.shipped_qty || d.ck_qty)} ${d.unit || ''}) on ${tag}, from ${hub ? hub.name : 'the hub'}.${d.cancel_reason ? '\nReason: ' + d.cancel_reason : ''}\nReview it on the hub's Distribution board — Recall & cancel, or Decline.`;
+    if (nha) notify(req.user.id, nha.id, subj, body);
+    try { logOpsAlert({ category: 'distribution', type: 'Cancellation requested', locationId: d.to_location_id, staffId: req.user.id, subject: subj, body }); } catch { /* best-effort */ }
   } catch { /* best-effort */ }
 }
 // The store asks the hub to cancel one shipped line.

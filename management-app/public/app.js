@@ -6674,7 +6674,7 @@ async function renderCosting() {
 }
 
 // ── Reports module (horizontal tabs) ───────────────────────────────────────
-const REPORT_TABS = [['inventory', 'Items'], ['sales', 'Sales'], ['analytics', 'Analytics'], ['timesheets', 'Timesheets'], ['shiftdetail', 'Shift Detail'], ['payments', 'Payments'], ['attendance', 'Attendance'], ['noshows', 'No-shows'], ['breaks', 'Breaks'], ['conflicts', 'Conflicts'], ['hoursack', 'Acknowledgments'], ['waitlist', 'Waitlist']];
+const REPORT_TABS = [['inventory', 'Items'], ['sales', 'Sales'], ['analytics', 'Analytics'], ['timesheets', 'Timesheets'], ['shiftdetail', 'Shift Detail'], ['payments', 'Payments'], ['attendance', 'Attendance'], ['noshows', 'No-shows'], ['alerts', 'Alerts Log'], ['breaks', 'Breaks'], ['conflicts', 'Conflicts'], ['hoursack', 'Acknowledgments'], ['waitlist', 'Waitlist']];
 const reportFilter = { loc: '', start: daysAgoISO(29), end: daysAgoISO(0) };
 function daysAgoISO(n) { return new Date(Date.now() - n * 86400000).toISOString().slice(0, 10); }
 
@@ -6686,7 +6686,7 @@ function renderReportTabs() {
 }
 function renderReportModule() {
   $('view').innerHTML = '<div class="empty">Loading…</div>';
-  ({ inventory: renderRepItems, sales: renderRepSales, analytics: renderRepAnalytics, timesheets: renderRepTimesheets, shiftdetail: renderRepShiftDetail, payments: renderRepPayments, attendance: renderRepAttendance, noshows: renderRepNoShows, breaks: renderRepBreaks, conflicts: renderRepConflicts, hoursack: renderRepAck, waitlist: renderRepWaitlist }[S.reportTab])();
+  ({ inventory: renderRepItems, sales: renderRepSales, analytics: renderRepAnalytics, timesheets: renderRepTimesheets, shiftdetail: renderRepShiftDetail, payments: renderRepPayments, attendance: renderRepAttendance, noshows: renderRepNoShows, alerts: renderRepAlerts, breaks: renderRepBreaks, conflicts: renderRepConflicts, hoursack: renderRepAck, waitlist: renderRepWaitlist }[S.reportTab])();
 }
 const shortLoc = (s) => (s || '').replace('Pho Ha Noi — ', '');
 // Public full-screen Shift Board TV URL for a location (slug derived from its name,
@@ -7190,6 +7190,91 @@ function exportNoShows(d, locName, kind) {
     downloadBlob(html, fname, 'application/vnd.ms-excel');
   }
   toast(`Exported ${rows.length} no-show(s) · ${kind.toUpperCase()}`);
+}
+
+// ── Alerts Log: the searchable archive of operational alerts (timeclock exceptions, waitlist
+// auto-clears, distribution notices) that used to flood Nha Le's inbox. Filter by date, staff
+// name, category and type. Access: anyone with the Reports cap; managers see only their location.
+const alertFilter = { staff: '', category: '', type: '' };
+async function renderRepAlerts() {
+  const extra = new URLSearchParams();
+  if (alertFilter.staff) extra.set('staff', alertFilter.staff);
+  if (alertFilter.category) extra.set('category', alertFilter.category);
+  if (alertFilter.type) extra.set('type', alertFilter.type);
+  const q = reportQuery(true) + (extra.toString() ? (reportQuery(true) ? '&' : '?') + extra.toString() : '');
+  let d; try { d = await api('/reports/ops-alerts' + q); }
+  catch (e) { $('view').innerHTML = `${reportFilters(true)}<div class="empty">${esc(e.message)}</div>`; wireReportFilters(true); return; }
+  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : 'All locations';
+  const catLabel = { timeclock: 'Time clock', waitlist: 'Waitlist', distribution: 'Distribution' };
+  const catOpts = ['<option value="">All types</option>'].concat((d.categories || []).map(c => `<option value="${esc(c)}" ${alertFilter.category === c ? 'selected' : ''}>${esc(catLabel[c] || c)}</option>`)).join('');
+  const typeOpts = ['<option value="">All alerts</option>'].concat((d.types || []).map(t => `<option value="${esc(t)}" ${alertFilter.type === t ? 'selected' : ''}>${esc(t)}</option>`)).join('');
+  const when = (r) => { let t = ''; try { t = new Date(r.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); } catch { t = ''; } return `${esc(fmtDay(r.alert_date))} <span class="mono" style="color:var(--muted);font-size:.78rem">${esc(t)}</span>`; };
+  const catChip = (c) => `<span class="badge ${c === 'timeclock' ? 'gold' : c === 'waitlist' ? 'blue' : 'gray'}">${esc(catLabel[c] || c || '—')}</span>`;
+  $('view').innerHTML = `${reportFilters(true)}
+    <div class="filters" style="align-items:flex-end;flex-wrap:wrap">
+      <div class="field"><label>Staff / guest name</label><input id="alStaff" type="text" placeholder="e.g. Efren" value="${esc(alertFilter.staff)}"></div>
+      <div class="field"><label>Category</label><select id="alCat">${catOpts}</select></div>
+      <div class="field"><label>Alert type</label><select id="alType">${typeOpts}</select></div>
+      <button class="btn" id="alRun">▶ Run</button>
+      <button class="btn ghost" id="alCsv" ${d.rows.length ? '' : 'disabled'}>⬇ CSV</button>
+      <button class="btn ghost" id="alXls" ${d.rows.length ? '' : 'disabled'}>⬇ Excel</button>
+      <span class="sub" style="color:var(--muted);align-self:center">${esc(locName)} · ${esc(d.start)} → ${esc(d.end)}</span>
+    </div>
+    <p class="sub" style="margin:.1rem 0 .7rem;color:var(--muted)">A searchable archive of operational alerts — <strong>time-clock</strong> exceptions (missed / early / auto clock-out, no-show, late, break), <strong>waitlist</strong> auto-clears, and <strong>distribution</strong> order / cancellation notices. These used to be sent to Nha Le's inbox daily; now they're recorded here. Search by <strong>date</strong>, <strong>staff name</strong>, category or type.</p>
+    <div class="kpis">
+      <div class="card"><div class="label">Alerts in range</div><div class="value">${d.total}</div></div>
+      ${(d.by_category || []).slice(0, 3).map(c => `<div class="card"><div class="label">${esc(catLabel[c.category] || c.category)}</div><div class="value">${c.c}</div></div>`).join('')}
+    </div>
+    ${d.truncated ? `<p class="sub" style="color:var(--warn);margin:.1rem 0 .5rem">Showing the most recent ${d.returned} of ${d.total} — narrow the date range or filters to see the rest.</p>` : ''}
+    <div class="section"><h3>By alert type</h3>
+      <div class="table-wrap"><table><thead><tr><th>Alert type</th><th class="num">Count</th></tr></thead><tbody>
+        ${(d.by_type || []).length ? d.by_type.map(t => `<tr><td>${esc(t.type)}</td><td class="num">${t.c}</td></tr>`).join('') : '<tr><td colspan="2" class="empty">No alerts in this range. 🎉</td></tr>'}
+      </tbody></table></div></div>
+    <div class="section"><h3>Every alert</h3>
+      <div class="table-wrap"><table><thead><tr><th style="white-space:nowrap">When</th><th>Category</th><th>Alert</th><th>Staff / guest</th><th>Location</th><th>Detail</th></tr></thead><tbody>
+        ${d.rows.length ? d.rows.map(r => `<tr>
+          <td style="white-space:nowrap">${when(r)}</td>
+          <td>${catChip(r.category)}</td>
+          <td>${esc(r.type || r.subject || '—')}</td>
+          <td>${r.staff_name ? `<strong>${esc(r.staff_name)}</strong>` : '<span style="color:var(--muted)">—</span>'}</td>
+          <td>${esc(shortLoc(r.location) || '—')}</td>
+          <td style="max-width:420px"><span style="white-space:pre-wrap">${esc(r.body || r.subject || '')}</span></td>
+        </tr>`).join('') : '<tr><td colspan="6" class="empty">No alerts match these filters.</td></tr>'}
+      </tbody></table></div></div>`;
+  wireReportFilters(true);
+  const rerun = () => { alertFilter.staff = ($('alStaff').value || '').trim(); alertFilter.category = $('alCat').value; alertFilter.type = $('alType').value; renderRepAlerts(); };
+  $('alRun').onclick = rerun;
+  $('alCat').onchange = rerun;
+  $('alType').onchange = rerun;
+  $('alStaff').onkeydown = (e) => { if (e.key === 'Enter') rerun(); };
+  $('alCsv').onclick = () => exportAlerts(d, locName, 'csv');
+  $('alXls').onclick = () => exportAlerts(d, locName, 'xls');
+}
+
+// CSV / Excel export of the Alerts Log (one row per alert).
+function exportAlerts(d, locName, kind) {
+  const catLabel = { timeclock: 'Time clock', waitlist: 'Waitlist', distribution: 'Distribution' };
+  const cols = ['Date', 'Time', 'Category', 'Alert type', 'Staff / guest', 'Location', 'Detail'];
+  const rows = d.rows.map(r => {
+    let t = ''; try { t = new Date(r.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); } catch { t = ''; }
+    return [r.alert_date, t, catLabel[r.category] || r.category || '', r.type || r.subject || '', r.staff_name || '', shortLoc(r.location) || '', (r.body || r.subject || '').replace(/\s+/g, ' ').trim()];
+  });
+  const base = `alerts-log_${(locName || 'all').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}_${d.start}_to_${d.end}`;
+  const fname = kind === 'xls' ? `${base}.xls` : `${base}.csv`;
+  const title = `Phở Hà Nội — Alerts Log · ${locName} · ${d.start} to ${d.end}`;
+  const summary = `${d.total} alert(s)${d.truncated ? ` (exporting the most recent ${d.returned})` : ''}.`;
+  if (kind === 'csv') {
+    const qf = (v) => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    const block = [[title], [summary], [], cols, ...rows];
+    downloadBlob('﻿' + block.map(r => r.map(qf).join(',')).join('\r\n'), fname, 'text/csv;charset=utf-8');
+  } else {
+    const headRow = (arr) => '<tr>' + arr.map(c => `<th style="background:#930B19;color:#fff;text-align:left">${escHtml(c)}</th>`).join('') + '</tr>';
+    const bodyRow = (arr) => '<tr>' + arr.map(c => `<td>${escHtml(c)}</td>`).join('') + '</tr>';
+    const tbl = `<table border="1"><thead>${headRow(cols)}</thead><tbody>${rows.map(bodyRow).join('')}</tbody></table>`;
+    const html = `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"></head><body><h3>${escHtml(title)}</h3><p>${escHtml(summary)}</p>${tbl}</body></html>`;
+    downloadBlob(html, fname, 'application/vnd.ms-excel');
+  }
+  toast(`Exported ${rows.length} alert(s) · ${kind.toUpperCase()}`);
 }
 
 // ── Shift Detail report: per-shift attendance grouped by staff (like the Time Clock board,

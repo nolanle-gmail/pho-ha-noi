@@ -13,6 +13,7 @@ const db = require('../db/database');
 const { verifyToken, requireRole, ROLES, seesAllLocations, userSeesAll, userCanAccessLocation, roleHasCap, SECRET } = require('../lib/auth');
 const { auditLog } = require('../lib/audit');
 const { notify } = require('./messages');
+const { logOpsAlert } = require('../lib/opsAlerts');
 const { localDate, localTime, DEFAULT_TZ } = require('../lib/tz');
 const { normSlug } = require('../lib/slug');
 const { emitAlert } = require('../lib/events');
@@ -274,16 +275,19 @@ function locationLeaders(locId) {
   if (!ids.length) ids = db.prepare(`SELECT id FROM users WHERE is_active=1 AND role IN ('owner','admin','general_manager')`).all().map(r => r.id);
   return ids;
 }
-// The central operations contact (Nha Le) gets a copy of every manager-facing alert — matching
-// the waitlist/distribution pattern. Looked up by name so it survives re-seeds / id changes.
+// The central operations contact (Nha Le), looked up by name so it survives re-seeds / id changes.
+// Still used for the low-volume once-a-day reminders (day-task verify, morning re-check); it is NO
+// LONGER added to notifyLeaders (see below) — those per-alert notices flooded his inbox.
 function centralContact() {
   return db.prepare(`SELECT id FROM users WHERE is_active=1 AND name LIKE 'Nha Le%' ORDER BY id LIMIT 1`).get();
 }
-// In-app message to the location's leaders PLUS the central contact (Nha Le), deduped.
-// App message only for now — no SMS (owner's request 2026-11-21).
+// In-app message to the LOCATION's leaders, and a durable row in the ops Alerts Log. Nha Le is no
+// longer CC'd on every store's alerts (it flooded his inbox with ~200/day) — leadership reviews them
+// in Reports → Alerts Log instead, filterable by date / staff / type / location. App message only,
+// no SMS (owner's request 2026-11-21). `staffId` is the staff the alert is about.
 function notifyLeaders(locId, staffId, subject, body) {
+  try { logOpsAlert({ category: 'timeclock', type: subject, locationId: locId, staffId, subject, body }); } catch { /* best effort */ }
   const ids = new Set(locationLeaders(locId).map(String));
-  const central = centralContact(); if (central) ids.add(String(central.id));
   for (const lid of ids) if (String(lid) !== String(staffId)) {
     try { notify(staffId, lid, subject, body); } catch { /* best effort */ }
   }
