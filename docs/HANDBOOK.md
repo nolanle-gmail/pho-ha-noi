@@ -1,6 +1,6 @@
 # Phở Hà Nội — Platform Handbook
 
-_Last updated: December 3, 2026_
+_Last updated: December 4, 2026_
 
 One reference for the whole system: how the apps fit together, the full back-end
 database design, the day-to-day workflows, and a role-by-role guide you can hand
@@ -782,6 +782,16 @@ and exports **CSV / Excel**. Access follows the other reports: **Owner, Advanced
 managers** (the `reports` cap) — a store **manager sees only their own location**, while admins / exec see
 all (or filter by location). Written best-effort by `lib/opsAlerts.js` `logOpsAlert()` so a logging hiccup
 never blocks the alert itself. <a id="alerts-log"></a>
+
+> **Live on production since 2026-12-04** (service-worker cache `phn-mgmt-v265`). This deploy shipped the
+> Alerts Log / Nha Le de-flood together with four scheduling & time-clock fixes: **additive Copy Week/Day**
+> (fills empty slots only, never overwrites), **published-shift change alerts** (staff messaged when a
+> *published* shift is added / changed / removed, silent while in Draft), the **clock-out span guard** (a
+> clock-out more than 16 h after clock-in is rejected, ending the phantom 24 h entries), and the
+> **unscheduled-punch auto-close** (a forgotten unscheduled clock-in is now nudged and closed at 0 worked
+> instead of sitting open). Verified end-to-end on prod the same day: table + indexes migrated, endpoint
+> returns to Owner (200) and is blocked for employees (403), and a probe round-tripped through
+> `logOpsAlert()` and the report before cleanup.
 
 **End-of-day worked-hours sign-off (2026-10-23).** Everyone reviews and confirms their worked hours at
 the end of their day. **My Hours** shows a **Review** state per completed day — **Confirm** (signs it off
