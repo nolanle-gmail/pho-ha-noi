@@ -2698,11 +2698,20 @@ seven days):
   (the mirror of the staff view, which shows time · role · break) with a small **"N · Hh"** header
   (headcount · hours) on top; the first column shows the role with its **total scheduled hours for
   the week** (and pay when *Show hours & pay* is on) plus a shift count. Clicking a card still opens
-  the shift editor. The staff-only filters (Scheduled only, This location only, Time off, Position,
-  name search) are hidden in this view; it works in **Week and Day** view (Month is unchanged). The
-  chosen view is remembered per manager (`phn_sched_filters.by`). Front-end only — it reads the same
-  `/schedule/week` data, grouping the existing `shifts` + `shift_jobs` by job-label in the browser
-  (`SCHED_ROLE_ORDER` / `roleOrderIndex` in `public/app.js`).
+  the shift editor. The staff-only filters (Scheduled only, This location only, Time off, Position)
+  are hidden in this view — but the **🔎 Search name box is shown here too** (see below); it works in
+  **Week and Day** view (Month is unchanged). The chosen view is remembered per manager
+  (`phn_sched_filters.by`). Front-end only — it reads the same `/schedule/week` data, grouping the
+  existing `shifts` + `shift_jobs` by job-label in the browser (`SCHED_ROLE_ORDER` / `roleOrderIndex`
+  in `public/app.js`).
+- **Search by name in By role (2026-12-04).** The same **🔎 Search name** box from the By-staff view now
+  also sits in **By role**. As the manager types, it filters the grid to **one staff member across every
+  role**: non-matching shift cards hide, any role row with no match drops out, and each remaining role's
+  **shift count, weekly hours and pay** plus the **"Showing N of 15 roles staffed · H hrs"** header all
+  recompute live to the matched person (a no-match shows *"No one named … is scheduled this week"*). Like
+  the staff-view search it's a **live DOM filter** (no re-fetch, keeps focus) persisted in
+  `phn_sched_filters.name`; each card carries `data-sname` / `data-h` / `data-pay` so the recount stays
+  exact. Front-end only (`applyRoleNameFilter` in `public/app.js`).
 - **Schedule straight from a role row (2026-12-04).** Each role/day cell in **By role** has a **+**.
   It opens the shift modal in **role mode**: the title is **"Schedule — &lt;Role&gt;"** (the role, not a
   name), a **Staff dropdown** lists every staff member at the location (with their job title) so the

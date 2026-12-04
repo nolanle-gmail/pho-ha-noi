@@ -3935,7 +3935,7 @@ async function renderLocSchedule() {
     const draft = s.published === 0;
     const brk = (s.breaks && s.breaks.length)
       ? `<div class="shift-breaks">${s.breaks.map(b => `<span class="brk-chip" title="Break">☕ ${esc(fmtBreak(b))}</span>`).join('')}</div>` : '';
-    return `<div class="shift-card role-card${canEdit ? ' editable' : ''}${c ? ' has-job' : ''}${draft ? ' draft' : ''}"${style} data-shift="${s.id}" data-sname="${esc((item.name || '').toLowerCase())}">
+    return `<div class="shift-card role-card${canEdit ? ' editable' : ''}${c ? ' has-job' : ''}${draft ? ' draft' : ''}"${style} data-shift="${s.id}" data-sname="${esc((item.name || '').toLowerCase())}" data-h="${shiftWorkedHours(s).toFixed(4)}" data-pay="${(shiftWorkedHours(s) * (item.rate || 0)).toFixed(4)}">
         <div class="shift-time">${to12h(s.start_time)}–${to12h(s.end_time)}${draft ? ' <span class="draft-tag" title="Not published — staff can’t see this yet">Draft</span>' : ''}</div>
         <div class="shift-jobs shift-staffname">${esc(item.name)}</div>
         ${brk}
@@ -3956,7 +3956,7 @@ async function renderLocSchedule() {
       return `<td class="sched-cell role-day-cell">${head}${ds.map(roleCard).join('')}${add}</td>`;
     };
     return `<tr data-rrow="1" class="${empty ? 'role-row-empty' : ''}">
-        <td class="sched-name sched-role-name"><div class="sched-name-row"><strong>${esc(label)}</strong>${unlisted ? ' <span class="badge gray" title="Not in the standard role list">other</span>' : ''} <span class="badge ${empty ? 'gray' : 'blue'}">${n} ${n === 1 ? 'shift' : 'shifts'}</span></div>${totLine}</td>
+        <td class="sched-name sched-role-name"><div class="sched-name-row"><strong>${esc(label)}</strong>${unlisted ? ' <span class="badge gray" title="Not in the standard role list">other</span>' : ''} <span class="badge role-shift-count ${empty ? 'gray' : 'blue'}">${n} ${n === 1 ? 'shift' : 'shifts'}</span></div>${totLine}</td>
         ${viewDays.map(dayCell).join('')}
       </tr>`;
   }).join('');
@@ -3984,11 +3984,11 @@ async function renderLocSchedule() {
       <label class="chk" title="Show only shifts at this location; hide shifts staff work at other locations."><input type="checkbox" id="fThisLoc" ${F.thisLocOnly ? 'checked' : ''}/> This location only</label>` : ''}
       <label class="chk" title="Show total hours and pay under each ${byRole ? 'role' : 'name'}."><input type="checkbox" id="fShowPay" ${F.showPay ? 'checked' : ''}/> Show hours &amp; pay</label>
       ${!byRole ? `<label class="chk" title="Show only staff scheduled as time off (PTO, Paid Sick Leave or Unpaid Time Off), and list pending time-off requests awaiting approval."><input type="checkbox" id="fTimeOff" ${F.timeOff ? 'checked' : ''}/> Time off &amp; requests</label>
-      <label class="sched-filter-role">Position <select id="fRole"><option value="">All positions</option>${positionsPresent.map(r => `<option value="${esc(r)}" ${F.role === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select></label>
-      <label class="sched-filter-role" title="Jump to a staff member by name">🔎 <input type="search" id="fName" placeholder="Search name…" value="${esc(F.name || '')}" autocomplete="off" style="width:9.5rem" /></label>` : ''}
-      ${(!byRole && anyFilter) ? '<button class="btn sm ghost" id="fClear" title="Clear all filters">Clear</button>' : ''}
+      <label class="sched-filter-role">Position <select id="fRole"><option value="">All positions</option>${positionsPresent.map(r => `<option value="${esc(r)}" ${F.role === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select></label>` : ''}
+      <label class="sched-filter-role" title="${byRole ? 'Show only the shifts worked by one staff member, across every role' : 'Jump to a staff member by name'}">🔎 <input type="search" id="fName" placeholder="Search name…" value="${esc(F.name || '')}" autocomplete="off" style="width:9.5rem" /></label>
+      ${((!byRole && anyFilter) || (byRole && F.name)) ? `<button class="btn sm ghost" id="fClear" title="Clear ${byRole ? 'the name search' : 'all filters'}">Clear</button>` : ''}
       ${byRole
-        ? `<span class="sched-filter-total" title="Roles with at least one shift this ${dayMode ? 'day' : 'week'}, out of all role rows shown, and their combined scheduled hours">Showing <strong>${rolesStaffed}</strong> of ${orderedRoles.length} roles staffed · <strong>${roleTotH.toFixed(2)} hrs</strong></span>`
+        ? `<span class="sched-filter-total" title="Roles with at least one shift this ${dayMode ? 'day' : 'week'}, out of all role rows shown, and their combined scheduled hours">Showing <strong id="schRolesShown">${rolesStaffed}</strong> of ${orderedRoles.length} roles staffed · <strong id="schRoleHrs">${roleTotH.toFixed(2)} hrs</strong></span>`
         : `<span class="sched-filter-total" title="Totals for the staff shown — hours and pay include paid leave (Paid Sick Leave + PTO); Unpaid Time Off is not counted">Showing <strong id="schShownCount">${shownStaff.length}</strong> of ${data.staff.length} · <strong>${totH.toFixed(2)} hrs</strong>${totLeave > 0 ? ` <span class="sched-leave-inc">(${totLeave.toFixed(2)} paid leave)</span>` : ''} · <strong>$${totPay.toFixed(2)}</strong></span>`}
     </div>
     ${canEdit ? (data.unpublished_count > 0 ? `<div class="sched-publish-bar">
@@ -4057,7 +4057,47 @@ async function renderLocSchedule() {
       } else note.querySelector('td').innerHTML = `No staff match “${esc(q)}”.`;
     } else if (note) note.remove();
   };
-  if ($('fName')) { $('fName').oninput = applyNameFilter; applyNameFilter(); }
+  // Name search in the By-role view: the same live locator, but here it filters the
+  // individual shift CARDS by who works them (each card carries data-sname/-h/-pay).
+  // Non-matching cards hide; a role row with no match hides entirely; per-cell counts,
+  // the role's shift badge + weekly-hours line and the "roles staffed" total all
+  // recompute live from the visible cards, so the numbers stay honest while filtering.
+  const applyRoleNameFilter = () => {
+    const q = (($('fName') && $('fName').value) || '').trim().toLowerCase();
+    F.name = q; saveName();
+    const body = $('locBody'); if (!body) return;
+    let rolesShown = 0, totalH = 0;
+    body.querySelectorAll('.sched-table tbody tr[data-rrow]').forEach(tr => {
+      let rowVisible = 0, rowH = 0, rowPay = 0;
+      tr.querySelectorAll('.role-day-cell').forEach(cell => {
+        let cellVisible = 0, cellH = 0;
+        cell.querySelectorAll('.role-card').forEach(card => {
+          const match = !q || (card.getAttribute('data-sname') || '').includes(q);
+          card.style.display = match ? '' : 'none';
+          if (match) { cellVisible++; cellH += Number(card.getAttribute('data-h')) || 0; rowPay += Number(card.getAttribute('data-pay')) || 0; }
+        });
+        rowVisible += cellVisible; rowH += cellH;
+        const head = cell.querySelector('.role-cell-count');
+        if (head) { head.style.display = cellVisible ? '' : 'none'; if (cellVisible) head.textContent = `${cellVisible} · ${fmtH(cellH)}h`; }
+      });
+      const hideRow = !!q && rowVisible === 0;
+      tr.style.display = hideRow ? 'none' : '';
+      if (!hideRow) { if (rowVisible) { rolesShown++; totalH += rowH; } }
+      tr.classList.toggle('role-row-empty', rowVisible === 0);
+      const badge = tr.querySelector('.role-shift-count');
+      if (badge) { badge.textContent = `${rowVisible} ${rowVisible === 1 ? 'shift' : 'shifts'}`; badge.classList.toggle('gray', rowVisible === 0); badge.classList.toggle('blue', rowVisible > 0); }
+      const tot = tr.querySelector('.sched-name-total');
+      if (tot) { tot.classList.toggle('role-empty', rowVisible === 0); tot.innerHTML = rowVisible ? `${rowH.toFixed(2)} hrs${F.showPay ? ` / $${rowPay.toFixed(2)}` : ''}` : 'nobody scheduled'; }
+    });
+    const rs = $('schRolesShown'); if (rs) rs.textContent = rolesShown;
+    const rh = $('schRoleHrs'); if (rh) rh.textContent = `${totalH.toFixed(2)} hrs`;
+    let note = $('schNameEmpty');
+    if (q && rolesShown === 0) {
+      if (!note) { const tb = body.querySelector('.sched-table tbody'); if (tb) { const trn = document.createElement('tr'); trn.id = 'schNameEmpty'; trn.innerHTML = `<td colspan="${colspan}" class="empty">No one named “${esc(q)}” is scheduled this ${dayMode ? 'day' : 'week'}.</td>`; tb.appendChild(trn); } }
+      else note.querySelector('td').innerHTML = `No one named “${esc(q)}” is scheduled this ${dayMode ? 'day' : 'week'}.`;
+    } else if (note) note.remove();
+  };
+  if ($('fName')) { const nameFn = byRole ? applyRoleNameFilter : applyNameFilter; $('fName').oninput = nameFn; nameFn(); }
   // Inline approve/reject on the Time-off panel; re-render the schedule afterwards so
   // the request list and the newly written leave shifts both refresh.
   $('locBody').querySelectorAll('[data-approve]').forEach(b => b.onclick = () => decideRequest(b.dataset.approve, 'approve', renderLocSchedule));
