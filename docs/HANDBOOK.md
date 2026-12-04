@@ -3219,6 +3219,16 @@ On the Day Tasks board a manager assigns each task via its **Assigned to** dropd
 completely: the assignment is removed, so no owner, scheduled time, or "done" tick is
 left behind — the task simply returns to the pool for someone else.
 
+**Search by name (2026-12-04).** A **🔎 Search name** box at the top of the board (the
+same control as the Schedule tab) filters the task list to **the tasks assigned to one
+staff member** — type a name and only that person's tasks remain, with a **"N of M
+tasks"** count and a **Clear** button; unassigned tasks drop out while searching, and a
+no-match reads *"No tasks are assigned to anyone named …"*. It's a **live DOM filter**
+(no re-fetch) that **survives the board's 10-second auto-refresh** — the query is held in
+`S.dtNameQuery` and re-applied on every render, and the auto-refresh already pauses while
+a field is focused so typing is never interrupted. Each task row carries a `data-aname`
+(the assignee, lower-cased) that `applyDtNameFilter` matches. Front-end only.
+
 Photos and comments are optional — a task can be completed without either. On the Day
 Tasks board the **Proof** column shows a **📷 _n_ · 💬 _m_** button (a **💬 +** when
 empty); a manager, owner, or general manager clicks it to open a panel with the

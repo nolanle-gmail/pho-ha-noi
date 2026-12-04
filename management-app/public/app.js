@@ -4625,7 +4625,7 @@ async function renderLocDayTasks() {
     if (!t.done) return '<span style="color:var(--muted)" title="Staff must mark it done first">—</span>';
     return canEdit ? `<button type="button" class="btn sm" data-verify="${t.job_id}">✓ Verify</button>` : '<span class="badge gold">awaiting review</span>';
   };
-  const rows = data.tasks.map(t => `<tr class="${t.user_id ? '' : 'task-unassigned'}">
+  const rows = data.tasks.map(t => `<tr class="${t.user_id ? '' : 'task-unassigned'}" data-dtrow="1" data-aname="${esc((t.assignee_name || '').toLowerCase())}" data-assigned="${t.user_id ? '1' : '0'}">
     <td class="mono" style="white-space:nowrap;color:var(--muted);font-size:.85rem">${t.code ? esc(t.code) : '—'}</td>
     <td><strong>${esc(t.name)}</strong>${t.description ? `<div class="job-note">${esc(t.description)}</div>` : ''}</td>
     <td>${esc(t.department || '')} ${cx(t.complexity)}</td>
@@ -4646,7 +4646,12 @@ async function renderLocDayTasks() {
         ${canEdit ? `<button class="btn sm ghost" id="dtManage">⚙ Manage list</button>` : ''}
       </div>
     </div>
-    <p class="sub" style="color:var(--muted);margin:0 0 .8rem">Assign each specific task to a staff member so nothing's left behind. ${data.all_staff_mode ? `<strong>${assignList.length}</strong> staff selectable · <strong>${data.working.length}</strong> scheduled today (set a time only for scheduled staff).` : (data.working.length ? `<strong>${data.working.length}</strong> scheduled today.` : '<strong style="color:var(--red)">Nobody is scheduled today — add shifts on the Schedule tab first.</strong>')}</p>
+    <p class="sub" style="color:var(--muted);margin:0 0 .6rem">Assign each specific task to a staff member so nothing's left behind. ${data.all_staff_mode ? `<strong>${assignList.length}</strong> staff selectable · <strong>${data.working.length}</strong> scheduled today (set a time only for scheduled staff).` : (data.working.length ? `<strong>${data.working.length}</strong> scheduled today.` : '<strong style="color:var(--red)">Nobody is scheduled today — add shifts on the Schedule tab first.</strong>')}</p>
+    <div class="dt-filters" style="margin:0 0 .8rem;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap">
+      <label class="sched-filter-role" title="Show only the tasks assigned to a staff member — type their name">🔎 <input type="search" id="dtName" placeholder="Search name…" value="${esc(S.dtNameQuery || '')}" autocomplete="off" style="width:10rem"></label>
+      <span class="sub" id="dtShownCount" style="color:var(--muted);font-size:.85rem"></span>
+      <button class="btn sm ghost" id="dtClearName" style="${S.dtNameQuery ? '' : 'display:none'}" title="Clear the name search">Clear</button>
+    </div>
     <div class="table-wrap"><table><thead><tr><th>Code</th><th>Task</th><th>Dept</th><th>Est.</th><th>Assigned to</th><th>When</th><th>Status</th><th>Verify</th><th>Proof</th></tr></thead><tbody>
       ${data.tasks.length ? rows : `<tr><td colspan="9" class="empty">No tasks on this location's list yet.${canEdit ? ' Click <strong>⚙ Manage list</strong> to add some.' : ''}</td></tr>`}
     </tbody></table></div>`;
@@ -4655,6 +4660,32 @@ async function renderLocDayTasks() {
   $('dtNext').onclick = () => go(addDaysIso(data.date, 1));
   $('dtToday').onclick = () => go(data.today || fmtLocalIso(new Date()));
   $('locBody').querySelectorAll('.dt-photos').forEach(b => b.onclick = () => openTaskPhotoGallery(b.dataset.photos, b.dataset.taskname));
+  // Search by name: a live DOM filter (like the Schedule tab) that shows only the tasks assigned to a
+  // staff member whose name matches. Unassigned tasks drop out while searching. Query lives in S.dtNameQuery
+  // so it survives the 10 s auto-refresh re-render (the input is rebuilt with this value and re-filtered).
+  const applyDtNameFilter = () => {
+    const q = ((S.dtNameQuery || '')).trim().toLowerCase();
+    const body = $('locBody'); if (!body) return;
+    let shown = 0;
+    body.querySelectorAll('tr[data-dtrow]').forEach(tr => {
+      const match = !q || (tr.getAttribute('data-aname') || '').includes(q);
+      tr.style.display = match ? '' : 'none';
+      if (match) shown++;
+    });
+    const cnt = $('dtShownCount');
+    if (cnt) cnt.textContent = q ? `${shown} of ${data.tasks.length} ${data.tasks.length === 1 ? 'task' : 'tasks'}` : '';
+    const clr = $('dtClearName'); if (clr) clr.style.display = q ? '' : 'none';
+    let note = $('dtNameEmpty');
+    if (q && shown === 0 && data.tasks.length) {
+      if (!note) { const tb = body.querySelector('table tbody'); if (tb) { const trn = document.createElement('tr'); trn.id = 'dtNameEmpty'; trn.innerHTML = `<td colspan="9" class="empty">No tasks are assigned to anyone named “${esc(q)}” ${data.summary.unassigned ? '(try assigning one, or clear the search)' : ''}.</td>`; tb.appendChild(trn); } }
+      else note.querySelector('td').innerHTML = `No tasks are assigned to anyone named “${esc(q)}”.`;
+    } else if (note) note.remove();
+  };
+  if ($('dtName')) {
+    $('dtName').oninput = (e) => { S.dtNameQuery = e.target.value; applyDtNameFilter(); };
+    applyDtNameFilter();
+  }
+  if ($('dtClearName')) $('dtClearName').onclick = () => { S.dtNameQuery = ''; if ($('dtName')) $('dtName').value = ''; applyDtNameFilter(); };
   if (canEdit) {
     if ($('dtManage')) $('dtManage').onclick = () => openLocTaskListModal(S.locDetailId, data.location.name);
     $('locBody').querySelectorAll('[data-assign]').forEach(sel => sel.onchange = async () => {
