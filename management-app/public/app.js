@@ -267,7 +267,6 @@ const SECTIONS = [
   ['service', '🛎️', 'Service', 'manage'],
   ['locations', '📍', 'Locations', 'manage'],
   ['staff', '👥', 'Staff', 'manage'],
-  ['documents', '📝', 'Documents', 'manage'],
   ['myschedule', '🗓️', 'My Schedule', 'scheduled'],
   ['mytasks', '✅', 'My Tasks', 'scheduled'],
   ['mytables', '🍽️', 'My Tables', 'floor'],
@@ -284,6 +283,7 @@ const SECTIONS = [
   ['salesanalytics', '💹', 'Sales Analytics', 'salesview'],
   ['toastorders', '🧾', 'Orders', 'manage'],
   ['serviceflow', '⏱️', 'Service Flow', 'manage'],
+  ['documents', '📝', 'Documents', 'manage'],
   // 🔒 Advanced-Admin-only ("secret") sections — gated by the exec cap, so only the
   // Owner and Advanced Admins see them. Integrations moved here from 'org' (2026-11-24).
   ['financials', '💰', 'Financials', 'exec'],
