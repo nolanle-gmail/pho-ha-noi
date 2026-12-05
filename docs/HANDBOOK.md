@@ -2504,14 +2504,21 @@ evening shift; an entry that overlaps an existing one is rejected (use **Adjust*
 This is the complement to **Assign hours** above: *Assign hours* is for someone who clocked in
 **unscheduled**, *Enter hours* is for someone **scheduled** who never clocked in.
 
-**Delete a time entry (2026-12-05).** Every clocked entry on the **Time Clock** board now carries a
-**🗑 Delete** button (manager / admin only) right next to **Adjust** / **Assign hours**, for when a
-punch was a mistake and should come off the board. It always **pops a confirmation warning** first
-(naming the staffer and the in–out times, flagging if they're still clocked in, and that it can't be
-undone) — so a manager can't delete by accident. Deleting is FK-safe (clears the entry's breaks and
-detaches any alert) and **audit-logged** (`time_entry_delete`, with the user, date and punch times).
-Backed by the existing manager-gated `DELETE /api/timeclock/entry/:id`; previously this control showed
-only on ⚠ duplicate entries, now on all. SW **v273**.
+**Delete a time entry — soft delete with restore (2026-12-05).** Every clocked entry on the **Time
+Clock** board carries a **🗑 Delete** button (manager / admin only) next to **Adjust** / **Assign
+hours**, for when a punch was a mistake. It **pops a confirmation warning** first (naming the staffer
+and in–out times, flagging if they're still clocked in) so nothing is deleted by accident. Delete is a
+**soft delete**: the entry (and its breaks) is **moved to a Trash table** (`time_entry_trash`,
+snapshotted as JSON) and removed from `time_entries` — so it **drops out of the board, timesheet,
+payroll and every report/sweep immediately** (fail-safe: there's no flag a query could forget to
+filter), but it isn't gone. A **🗑 Recently deleted** section on that day's board lists trashed entries
+with a **↺ Restore** button; restoring **reinserts the entry with its original id** (so punch photos
+reconnect) and its breaks, and clears it from Trash. Both actions are **audit-logged**
+(`time_entry_delete` / `time_entry_restore`). A daily sweep (`startTrashPurge`, `purgeTrash`) permanently
+removes trashed entries after **`TRASH_RETENTION_DAYS` (default 30)** and cleans up their orphaned punch
+photos. Endpoints: manager-gated `DELETE /api/timeclock/entry/:id` (now soft), `GET
+/api/timeclock/trash?location_id=&date=`, `POST /api/timeclock/trash/:id/restore`. The Delete button
+previously showed only on ⚠ duplicate entries — now on all. SW **v274**.
 
 **Clock-out time safeguard — no more phantom ~24-hour entries (2026-12-03).** When a manager enters
 or Adjusts a clock-out as an `HH:MM` time, the system has to decide whether it's "later today" or

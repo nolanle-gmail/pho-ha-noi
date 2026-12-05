@@ -5099,6 +5099,7 @@ async function renderLocTimeClock() {
     if (data.date === data.today) alerts = await api('/timeclock/alerts?location_id=' + S.locDetailId).catch(() => ({ alerts: [] }));
     if (data.date === data.today) S.tcOverruns = (await api('/timeclock/overruns?location_id=' + S.locDetailId).catch(() => ({ overruns: [] }))).overruns; else S.tcOverruns = [];
     S.tcBreaks = (await api('/timeclock/break-reminders?location_id=' + S.locDetailId + '&date=' + data.date).catch(() => ({ reminders: [] }))).reminders;
+    S.tcTrash = (await api(`/timeclock/trash?location_id=${S.locDetailId}&date=${data.date}`).catch(() => ({ trash: [] }))).trash;
     if (!S.payPeriod) S.payPeriod = 'biweekly';
     if (!S.payAnchor) S.payAnchor = data.today;
     const pRange = payRange(S.payPeriod, S.payAnchor);
@@ -5160,6 +5161,17 @@ async function renderLocTimeClock() {
   people.sort((a, b) => ((a.lines[0] && a.lines[0].sort) || '').localeCompare((b.lines[0] && b.lines[0].sort) || ''));
   // "Enter hours" per unpunched block — a manager records the staffer's actual clock in/out for THAT shift.
   const enterBtnFor = (person, b) => canEditTc ? ` <button class="btn sm" data-tcnew="${person.user_id}" data-name="${esc(person.name)}" data-start="${esc(b.start || '')}" data-end="${esc(b.end || '')}" title="Scheduled but not clocked in — enter their actual hours for this shift">➕ Enter hours</button>` : '';
+  // "Recently deleted" — soft-deleted entries for this day, restorable for 30 days.
+  const trashSection = (list) => (canEditTc && list && list.length) ? `
+    <details class="tc-trash" style="margin:.7rem 0 .2rem"${S._tcTrashOpen ? ' open' : ''}>
+      <summary style="cursor:pointer;color:var(--muted);font-weight:600">🗑 Recently deleted (${list.length}) <span style="font-weight:400">— restore within 30 days</span></summary>
+      <div class="section" style="margin-top:.4rem"><div class="table-wrap"><table><thead><tr><th>Staff</th><th>Shift</th><th>Deleted</th><th></th></tr></thead><tbody>
+        ${list.map(t => `<tr><td><strong>${esc(t.name)}</strong> <span class="mono" style="color:var(--muted);font-size:.72rem">${esc(t.code || '')}</span></td>
+          <td class="mono" style="font-size:.85rem">${t.in ? esc(to12h(t.in)) : '—'}${t.out ? '–' + esc(to12h(t.out)) : ''}</td>
+          <td class="sub" style="color:var(--muted);font-size:.78rem">${esc(t.when || '')}${t.deleted_by ? ` · by ${esc(t.deleted_by)}` : ''}</td>
+          <td style="white-space:nowrap"><button class="btn sm" data-tcrestore="${t.id}">↺ Restore</button></td></tr>`).join('')}
+      </tbody></table></div></div>
+    </details>` : '';
   const bodyRows = people.map(g => {
     const n = g.lines.length;
     return g.lines.map((ln, i) => {
@@ -5225,6 +5237,7 @@ async function renderLocTimeClock() {
       ${bodyRows || '<tr><td colspan="7" class="empty">No one scheduled or clocked in for this day.</td></tr>'}
     </tbody></table></div>
     <p class="sub" style="color:var(--muted);margin-top:.7rem;font-size:.8rem">Staff clock in/out on the tablet kiosk (⏱). A short clock-out raises an alert here for follow-up.</p>
+    ${trashSection(S.tcTrash)}
     ${breakSection(S.tcBreaks)}
     ${payrollSection(payroll)}`;
   const go = (iso) => { S.tcDate = iso; renderLocTimeClock(); };
@@ -5250,11 +5263,15 @@ async function renderLocTimeClock() {
   $('locBody').querySelectorAll('[data-tcdel]').forEach(b => b.onclick = async () => {
     const span = b.dataset.in ? `${b.dataset.in}${b.dataset.out ? '–' + b.dataset.out : ''}` : '';
     const msg = `⚠ Delete this time entry${b.dataset.name ? ` for ${b.dataset.name}` : ''}${span ? ` (${span})` : ''}?\n\n`
-      + `This permanently removes the clocked shift and its breaks from the Time Clock, and it cannot be undone.`
+      + `This removes the clocked shift and its breaks from the Time Clock and drops them from the day's hours. You can restore it for 30 days from “🗑 Recently deleted” below.`
       + (b.dataset.open === '1' ? `\n\n⚠ This person is still CLOCKED IN — deleting removes their in-progress shift.` : '')
       + (b.dataset.dup === '1' ? `\n\nThe other (kept) entry for this shift stays.` : '');
     if (!confirm(msg)) return;
-    try { await api('/timeclock/entry/' + b.dataset.tcdel, { method: 'DELETE' }); toast('Time entry deleted'); renderLocTimeClock(); }
+    try { await api('/timeclock/entry/' + b.dataset.tcdel, { method: 'DELETE' }); S._tcTrashOpen = true; toast('Moved to Trash — restorable for 30 days'); renderLocTimeClock(); }
+    catch (e) { toast(e.message, true); }
+  });
+  $('locBody').querySelectorAll('[data-tcrestore]').forEach(b => b.onclick = async () => {
+    try { await api('/timeclock/trash/' + b.dataset.tcrestore + '/restore', { method: 'POST' }); toast('Entry restored ✓'); renderLocTimeClock(); }
     catch (e) { toast(e.message, true); }
   });
   $('locBody').querySelectorAll('[data-ovapprove]').forEach(b => b.onclick = async () => {

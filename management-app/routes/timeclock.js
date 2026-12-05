@@ -1223,18 +1223,70 @@ function resolveClockOut(tz, clockInInstant, outHHMM) {
   return { iso: outD.toISOString(), worked };
 }
 
-// Manager / Admin: delete a time-clock entry — used to remove a REDUNDANT duplicate the
-// board flags (two entries for one shift). FK-safe: clears the entry's break punches and
-// any alert that references it first. The kept entry is untouched.
+// Manager / Admin: delete a time-clock entry — SOFT delete. The entry (and its breaks)
+// are MOVED to time_entry_trash and removed from time_entries, so it drops out of every
+// board / timesheet / payroll / report / sweep immediately (fail-safe: there's no flag to
+// forget to filter), but can be restored for a window. FK-safe: breaks are snapshotted
+// then removed, and any alert that references the entry is detached first.
 router.delete('/entry/:id', requireRole(ROLES.MANAGE), (req, res) => {
   const e = db.prepare(`SELECT * FROM time_entries WHERE id=?`).get(req.params.id);
   if (!e) return res.status(404).json({ error: 'Time entry not found.' });
   if (!ownsLocation(req, e.location_id)) return res.status(403).json({ error: 'Not your location.' });
-  db.prepare(`DELETE FROM time_entry_breaks WHERE time_entry_id=?`).run(e.id);
-  try { db.prepare(`UPDATE staff_alerts SET time_entry_id=NULL WHERE time_entry_id=?`).run(e.id); } catch { /* table/col may differ */ }
-  db.prepare(`DELETE FROM time_entries WHERE id=?`).run(e.id);
-  auditLog(req, 'time_entry_delete', 'user', e.user_id, { time_entry_id: e.id, location_id: e.location_id, work_date: e.work_date, clock_in: e.clock_in, clock_out: e.clock_out });
-  res.json({ success: true });
+  const breaks = db.prepare(`SELECT * FROM time_entry_breaks WHERE time_entry_id=?`).all(e.id);
+  db.exec('BEGIN');
+  try {
+    db.prepare(`INSERT INTO time_entry_trash (entry_id, user_id, location_id, work_date, clock_in, clock_out, entry_json, breaks_json, deleted_by)
+                VALUES (?,?,?,?,?,?,?,?,?)`)
+      .run(e.id, e.user_id, e.location_id, e.work_date, e.clock_in, e.clock_out, JSON.stringify(e), JSON.stringify(breaks), req.user.id);
+    db.prepare(`DELETE FROM time_entry_breaks WHERE time_entry_id=?`).run(e.id);
+    try { db.prepare(`UPDATE staff_alerts SET time_entry_id=NULL WHERE time_entry_id=?`).run(e.id); } catch { /* table/col may differ */ }
+    db.prepare(`DELETE FROM time_entries WHERE id=?`).run(e.id);
+    db.exec('COMMIT');
+  } catch (err) { try { db.exec('ROLLBACK'); } catch { /* noop */ } return res.status(500).json({ error: 'Could not delete the entry — please try again.' }); }
+  auditLog(req, 'time_entry_delete', 'user', e.user_id, { time_entry_id: e.id, location_id: e.location_id, work_date: e.work_date, clock_in: e.clock_in, clock_out: e.clock_out, soft: true });
+  res.json({ success: true, soft: true });
+});
+
+// List soft-deleted entries (Trash) for a location + optional date — powers the board's
+// "Recently deleted" section with Restore. Manager/Admin, own location only.
+router.get('/trash', requireRole(ROLES.MANAGE), (req, res) => {
+  const locId = Number(req.query.location_id);
+  if (!locId) return res.status(400).json({ error: 'A location is required.' });
+  if (!ownsLocation(req, locId)) return res.status(403).json({ error: 'Not your location.' });
+  const date = validDate(req.query.date);
+  const tz = (db.prepare(`SELECT timezone FROM locations WHERE id=?`).get(locId) || {}).timezone || DEFAULT_TZ;
+  const rows = db.prepare(`SELECT t.id, t.entry_id, t.work_date, t.clock_in, t.clock_out, t.deleted_at, u.name, u.employee_code, du.name AS deleted_by_name
+     FROM time_entry_trash t JOIN users u ON u.id=t.user_id LEFT JOIN users du ON du.id=t.deleted_by
+     WHERE t.location_id=?${date ? ' AND t.work_date=?' : ''} ORDER BY t.id DESC${date ? '' : ' LIMIT 100'}`)
+    .all(...(date ? [locId, date] : [locId]));
+  const fmt = (iso) => { try { return iso ? localTime(tz, new Date(iso)) : ''; } catch { return ''; } };
+  const whenFmt = (iso) => { try { return new Intl.DateTimeFormat('en-US', { timeZone: tz, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso)); } catch { return iso; } };
+  res.json({ trash: rows.map(r => ({ id: r.id, entry_id: r.entry_id, work_date: r.work_date, name: r.name, code: r.employee_code, in: fmt(r.clock_in), out: fmt(r.clock_out), when: whenFmt(r.deleted_at), deleted_by: r.deleted_by_name })) });
+});
+
+// Restore a soft-deleted entry: reinsert the time_entries row (original id preserved so
+// punch photos reconnect) and its breaks (fresh break ids), then drop the trash row.
+router.post('/trash/:id/restore', requireRole(ROLES.MANAGE), (req, res) => {
+  const t = db.prepare(`SELECT * FROM time_entry_trash WHERE id=?`).get(req.params.id);
+  if (!t) return res.status(404).json({ error: 'Deleted entry not found.' });
+  if (!ownsLocation(req, t.location_id)) return res.status(403).json({ error: 'Not your location.' });
+  let row, breaks;
+  try { row = JSON.parse(t.entry_json); breaks = JSON.parse(t.breaks_json || '[]'); } catch { return res.status(500).json({ error: 'Could not read the deleted entry.' }); }
+  if (db.prepare(`SELECT 1 FROM time_entries WHERE id=?`).get(row.id)) return res.status(409).json({ error: 'That entry already exists — it may have been restored already.' });
+  db.exec('BEGIN');
+  try {
+    const cols = Object.keys(row);
+    db.prepare(`INSERT INTO time_entries (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`).run(...cols.map(c => row[c]));
+    for (const b of breaks) {
+      const bc = Object.keys(b).filter(k => k !== 'id');   // fresh break ids
+      if (!bc.length) continue;
+      db.prepare(`INSERT INTO time_entry_breaks (${bc.join(',')}) VALUES (${bc.map(() => '?').join(',')})`).run(...bc.map(c => b[c]));
+    }
+    db.prepare(`DELETE FROM time_entry_trash WHERE id=?`).run(t.id);
+    db.exec('COMMIT');
+  } catch (err) { try { db.exec('ROLLBACK'); } catch { /* noop */ } return res.status(500).json({ error: 'Could not restore the entry — please try again.' }); }
+  auditLog(req, 'time_entry_restore', 'user', row.user_id, { time_entry_id: row.id, trash_id: t.id, work_date: row.work_date });
+  res.json({ success: true, entry_id: row.id });
 });
 
 // Manager / shift-lead: assign work hours to (and/or correct the punch times of)
@@ -1923,9 +1975,32 @@ function purgePunchPhotos() {
   } catch (e) { console.error('purgePunchPhotos failed:', e.message); return 0; }
 }
 
+// Auto-purge soft-deleted time entries (Trash) past the retention window (default 30 days),
+// and the now-permanently-gone entries' orphaned punch photos. Override with TRASH_RETENTION_DAYS.
+const TRASH_RETENTION_DAYS = Math.max(1, parseInt(process.env.TRASH_RETENTION_DAYS, 10) || 30);
+function purgeTrash() {
+  try {
+    const cutoff = `-${TRASH_RETENTION_DAYS} days`;
+    for (const r of db.prepare(`SELECT entry_id FROM time_entry_trash WHERE deleted_at < datetime('now', ?)`).all(cutoff)) {
+      try { db.prepare(`DELETE FROM time_entry_photos WHERE entry_id=?`).run(r.entry_id); } catch { /* best-effort */ }
+    }
+    const info = db.prepare(`DELETE FROM time_entry_trash WHERE deleted_at < datetime('now', ?)`).run(cutoff);
+    if (info.changes) console.log(`[trash-purge] removed ${info.changes} soft-deleted time entr${info.changes === 1 ? 'y' : 'ies'} older than ${TRASH_RETENTION_DAYS} days`);
+    return info.changes;
+  } catch (e) { console.error('purgeTrash failed:', e.message); return 0; }
+}
+
 module.exports = router;
 module.exports.sweepMissedClockOuts = sweepMissedClockOuts; // exported for tests/manual runs
 module.exports.purgePunchPhotos = purgePunchPhotos;
+module.exports.purgeTrash = purgeTrash;
+// Purge soft-deleted time entries past the retention window: once at startup, then daily.
+module.exports.startTrashPurge = function startTrashPurge() {
+  const t = setInterval(purgeTrash, 24 * 60 * 60 * 1000);
+  if (t.unref) t.unref();
+  setTimeout(purgeTrash, 60 * 1000);
+  return t;
+};
 // Purge punch photos past the retention window: once at startup, then daily.
 module.exports.startPunchPhotoPurge = function startPunchPhotoPurge() {
   purgePunchPhotos();

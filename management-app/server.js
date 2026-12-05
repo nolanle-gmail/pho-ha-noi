@@ -136,6 +136,8 @@ if (require.main === module) {
   try { require('./routes/hrdocs').startHrDocReminderSweep(); } catch { /* optional */ }
   // Auto-purge clock-kiosk punch photos older than the retention window (default 90 days).
   try { require('./routes/timeclock').startPunchPhotoPurge(); } catch { /* optional */ }
+  // Auto-purge soft-deleted (trashed) time entries older than the retention window (default 30 days).
+  try { require('./routes/timeclock').startTrashPurge(); } catch { /* optional */ }
   // Weekly schedule auto-roll for locations that opted in.
   try { require('./routes/schedule').startScheduleRoll(); } catch { /* optional */ }
   // Automatic Toast sales sync during each mapped location's operating hours.

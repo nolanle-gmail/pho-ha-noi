@@ -921,6 +921,16 @@ const check = (name, ok, detail = '') => {
         check('duplicate removed, the other entry kept', kleft === after - 1, 'left=' + kleft);
         kbd = await j(await fetch(base + `/api/timeclock/board?location_id=${loc1}&date=${today}`, { headers: H(mgr.token) }));
         check('board no longer flags a duplicate after the delete', !kbd.entries.filter(e => e.user_id === ks.id).some(e => e.duplicate), 'dupCount=' + kbd.summary.duplicates);
+        // Soft-delete: the entry moved to Trash (restorable) rather than being gone for good.
+        const trash1 = await j(await fetch(base + `/api/timeclock/trash?location_id=${loc1}&date=${today}`, { headers: H(mgr.token) }));
+        const trashedRow = (trash1.trash || []).find(t => t.entry_id === delId);
+        check('deleted entry moved to Trash (soft-delete)', !!trashedRow && !_kdb.prepare('SELECT 1 FROM time_entries WHERE id=?').get(delId), JSON.stringify((trash1.trash || []).map(t => t.entry_id)));
+        let rr = await fetch(base + `/api/timeclock/trash/${trashedRow ? trashedRow.id : 0}/restore`, { method: 'POST', headers: H(emp.token) });
+        check('non-manager cannot restore a deleted entry (403)', rr.status === 403, 'status=' + rr.status);
+        const rj = await j(await fetch(base + `/api/timeclock/trash/${trashedRow.id}/restore`, { method: 'POST', headers: H(mgr.token) }));
+        check('manager restores the deleted entry, original id preserved', rj.success === true && rj.entry_id === delId && !!_kdb.prepare('SELECT 1 FROM time_entries WHERE id=?').get(delId), JSON.stringify(rj));
+        const trash2 = await j(await fetch(base + `/api/timeclock/trash?location_id=${loc1}&date=${today}`, { headers: H(mgr.token) }));
+        check('restore returns the entry to time_entries + clears Trash', _kdb.prepare('SELECT COUNT(*) c FROM time_entries WHERE user_id=? AND work_date=?').get(ks.id, today).c === after && !(trash2.trash || []).some(t => t.entry_id === delId), JSON.stringify({ trash: (trash2.trash || []).map(t => t.entry_id) }));
         kClean();
       } else { check('kiosk-guard test has a staffer with an employee code', false, 'no eligible staffer found'); }
     }

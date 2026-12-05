@@ -957,6 +957,27 @@ function migrate() {
     CREATE INDEX IF NOT EXISTS idx_te_breaks ON time_entry_breaks(time_entry_id);
     CREATE INDEX IF NOT EXISTS idx_te_breaks_open ON time_entry_breaks(break_in_at);
 
+    -- Soft-deleted time-clock entries ("Trash"). When a manager deletes an entry from
+    -- the Time Clock board it is MOVED here (full row + its breaks snapshotted as JSON)
+    -- and removed from time_entries — so it drops out of every board / timesheet / payroll
+    -- / report / sweep query automatically (fail-safe: there is no column to forget to
+    -- filter). Restore reinserts the entry (its original id preserved so punch photos
+    -- reconnect) and its breaks. A retention sweep purges rows after TRASH_RETENTION_DAYS.
+    CREATE TABLE IF NOT EXISTS time_entry_trash (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      entry_id    INTEGER NOT NULL,                 -- original time_entries.id
+      user_id     INTEGER,
+      location_id INTEGER,
+      work_date   TEXT,
+      clock_in    TEXT,
+      clock_out   TEXT,
+      entry_json  TEXT NOT NULL,                    -- full time_entries row snapshot
+      breaks_json TEXT NOT NULL DEFAULT '[]',       -- the entry's time_entry_breaks rows
+      deleted_by  INTEGER,
+      deleted_at  TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_te_trash ON time_entry_trash(location_id, work_date, id);
+
     -- Ops/manager alert log. Every operational alert (timeclock exceptions, waitlist auto-clears,
     -- distribution order/cancellation notices) is written here so leadership can review them in one
     -- searchable place (Reports → Alerts Log) instead of each one flooding Nha Le's inbox. alert_date
