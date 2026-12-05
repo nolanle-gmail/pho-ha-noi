@@ -172,6 +172,8 @@ async function boot() {
   } catch { /* no-op */ }
   renderNav();
   render();
+  refreshMyDocs();      // seed the My Documents badge
+  checkDocGate();       // surface any must-sign-first documents before the staffer can continue
   setupStaffStream();   // sub-second push (SSE) for live views
   refreshMsgUnread(); setInterval(refreshMsgUnread, 30000);   // messages badge
   refreshChatUnread(); setInterval(refreshChatUnread, 30000); // chat badge (+ pop-up comparisons)
@@ -301,12 +303,13 @@ function renderNav() {
   items.push(['alerts', '🔔 Alerts']);       // received floor / system alerts (everyone)
   items.push(['messages', '✉️ Messages']);   // team messaging for everyone, next to Floor
   items.push(['myhours', '⏱ My Hours']);   // each staff member's own timesheet
+  items.push(['mydocs', '📄 My Documents']);   // manager-authored documents to review & e-sign
   if (role === 'owner') items.push(['history', '📜 Guest History'], ['report', '📊 Daily Report'], ['activity', '🧾 Activity Log']);
   items.push(['settings', '⚙️ Settings']);   // per-device preferences (alert sound / vibration)
   nav.classList.remove('hidden');
   const cur = items.find(([k]) => k === S.view) || items[0];
   const open = nav.classList.contains('open');
-  const itemBadge = (k) => (k === 'messages' && navUnread()) ? navUnread() : (k === 'alerts' && S.alertCount ? S.alertCount : 0);
+  const itemBadge = (k) => (k === 'messages' && navUnread()) ? navUnread() : (k === 'alerts' && S.alertCount ? S.alertCount : (k === 'mydocs' && S.myDocPending ? S.myDocPending : 0));
   const btns = items.map(([k, l]) => `<button class="navbtn ${S.view === k ? 'active' : ''}" data-view="${k}">${l}${itemBadge(k) ? ` <span class="nav-badge">${itemBadge(k)}</span>` : ''}</button>`).join('');
   // Desktop/tablet keep the horizontal strip; mobile (CSS ≤560px) collapses these into a
   // hamburger that drops the same items down as a left-anchored menu.
@@ -332,6 +335,7 @@ function render() {
   if (S.view === 'messages') return renderMessages();
   if (S.view === 'myschedule') return renderMySchedule();
   if (S.view === 'myhours') return renderMyHours();
+  if (S.view === 'mydocs') return renderMyDocs();
   if (S.view === 'mytasks') return renderMyTasks();
   if (S.view === 'server') return renderServer();
   if (S.view === 'history') return renderHistory();
@@ -1164,6 +1168,124 @@ async function viewMySignedAck() {
     window.open(url, '_blank');
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   } catch (e) { toast(e.message, true); }
+}
+
+// ══════════════════════ My Documents (review / e-sign) ════════════════════════
+const DOC_CAT_LABEL = { disciplinary: 'Disciplinary', policy: 'Policy', onboarding: 'Onboarding', performance: 'Performance', general: 'Notice' };
+const DOC_STATUS_BADGE = { pending: '<span class="badge">Not started</span>', viewed: '<span class="badge waiting">👀 Viewed</span>', signed: '<span class="badge seated">✓ Signed</span>', declined: '<span class="badge left">Declined</span>' };
+const docDate = (s) => !s ? '' : new Date(s.length <= 10 ? s + 'T00:00:00' : s).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+
+async function refreshMyDocs() {
+  try { const md = await api('/hrdocs/mine'); S.myDocCount = (md.documents || []).length; S.myDocPending = md.pending || 0; renderNav(); } catch { /* keep */ }
+}
+
+// Must-sign-first gate: surface any blocking document before the staffer continues.
+async function checkDocGate() {
+  let p; try { p = await api('/hrdocs/mine/pending'); } catch { return; }
+  S.myDocPending = p.count || 0; renderNav();
+  if (p.blocking && p.blocking.length) { openDocSignModal(p.blocking[0].assignment_id, { blocking: true, onDone: checkDocGate }); return; }
+  if (p.clockin && p.clockin.length && !S._docClockinShown) { S._docClockinShown = true; openDocSignModal(p.clockin[0].assignment_id, { onDone: refreshMyDocs }); }
+}
+
+async function renderMyDocs() {
+  const v = $('view'); v.innerHTML = '<div class="empty">Loading…</div>';
+  let d; try { d = await api('/hrdocs/mine'); } catch (e) { v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  S.myDocCount = (d.documents || []).length; S.myDocPending = d.pending || 0; renderNav();
+  const card = (x) => {
+    const act = x.status === 'signed' ? `<button class="btn ghost" data-doc-pdf="${x.assignment_id}">View signed copy</button>`
+      : x.status === 'declined' ? `<button class="btn ghost" data-doc-open="${x.assignment_id}">Review again</button>`
+        : `<button class="btn" data-doc-open="${x.assignment_id}">Open &amp; review</button>`;
+    const due = x.due_date ? `<span class="badge ${x.status === 'signed' || x.status === 'declined' ? '' : 'waiting'}">Due ${docDate(x.due_date)}</span>` : '';
+    return `<div class="card" style="padding:.8rem .9rem;margin-bottom:.5rem;border:1px solid var(--line,#eee);border-radius:12px">
+      <div style="display:flex;justify-content:space-between;gap:.6rem;flex-wrap:wrap;align-items:flex-start">
+        <div style="min-width:0"><div style="font-weight:800">${esc(x.title || '(Untitled)')}</div>
+          <div class="muted" style="font-size:.8rem;margin-top:.15rem">${DOC_CAT_LABEL[x.category] || 'Document'} · assigned ${docDate(x.assigned_at)}${x.signed_at ? ` · signed ${docDate(x.signed_at)}` : ''}</div></div>
+        <div style="display:flex;gap:.4rem;align-items:center;flex-wrap:wrap">${DOC_STATUS_BADGE[x.status] || ''}${due}</div></div>
+      <div style="margin-top:.5rem;display:flex;gap:.4rem;flex-wrap:wrap">${act}</div></div>`;
+  };
+  const pending = (d.documents || []).filter(x => x.status === 'pending' || x.status === 'viewed');
+  const done = (d.documents || []).filter(x => x.status === 'signed' || x.status === 'declined');
+  v.innerHTML = `
+    <div class="section-head"><h2>My Documents</h2></div>
+    <p class="sub muted" style="margin:0 0 .6rem">Documents from management to review and sign. Your signed copies are kept on file.</p>
+    ${pending.length ? `<div style="margin:.2rem 0 .6rem;padding:.6rem .8rem;border-radius:10px;background:var(--gold-soft);color:#92400e;font-weight:700">✍️ You have ${pending.length} document${pending.length === 1 ? '' : 's'} to review and sign.</div>` : ''}
+    ${pending.map(card).join('') || '<p class="muted">Nothing to sign right now. 🎉</p>'}
+    ${done.length ? `<h3 style="margin:1rem 0 .4rem">Signed &amp; past</h3>${done.map(card).join('')}` : ''}`;
+  v.querySelectorAll('[data-doc-open]').forEach(b => b.onclick = () => openDocSignModal(+b.dataset.docOpen, { onDone: renderMyDocs }));
+  v.querySelectorAll('[data-doc-pdf]').forEach(b => b.onclick = () => viewMyDocPdf(+b.dataset.docPdf));
+}
+
+async function viewMyDocPdf(aid) {
+  try {
+    const res = await fetch(`/api/hrdocs/mine/${aid}/pdf`, { headers: { Authorization: 'Bearer ' + S.token } });
+    if (!res.ok) throw new Error('Could not open your signed copy.');
+    const url = URL.createObjectURL(await res.blob()); window.open(url, '_blank'); setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) { toast(e.message, true); }
+}
+
+// The signing screen (read → type name → tick box → sign); optional written response
+// and a decline option. `blocking` hides the "Later" escape for required-first docs.
+async function openDocSignModal(aid, opts = {}) {
+  let vd; try { vd = await api(`/hrdocs/mine/${aid}`); } catch (e) { toast(e.message, true); return; }
+  if (vd.status === 'signed') { viewMyDocPdf(aid); return; }
+  const host = $('modalHost');
+  const filled = (vd.filled_langs && vd.filled_langs.length) ? vd.filled_langs : [vd.lang];
+  const nav = (navigator.language || '').slice(0, 2).toLowerCase();
+  let lang = filled.includes(vd.lang) ? vd.lang : (filled.includes(nav) ? nav : filled[0]);
+  const LANGLBL = { en: 'English', es: 'Español', vi: 'Tiếng Việt' };
+  const langBtns = filled.length > 1 ? filled.map(l => `<button type="button" class="btn ghost" data-dl="${l}" style="padding:.25rem .5rem;font-size:.85rem">${esc(LANGLBL[l] || l)}</button>`).join('') : '';
+  host.innerHTML = `<div class="modal-bg"><div class="modal">
+      <div style="display:flex;justify-content:space-between;gap:.5rem;align-items:center;flex-wrap:wrap"><h3 id="dsTitle" style="margin:0"></h3><div style="display:flex;gap:.3rem">${langBtns}</div></div>
+      <div class="muted" id="dsMeta" style="font-size:.8rem;margin:.1rem 0 .3rem"></div>
+      <div class="err" id="dsErr"></div>
+      <div id="dsBody" style="max-height:42vh;overflow:auto;border:1px solid var(--line,#e5e7eb);border-radius:10px;padding:.75rem .9rem;margin:.4rem 0 .6rem;white-space:pre-wrap"></div>
+      <div id="dsAttest" style="font-weight:700;margin:.3rem 0"></div>
+      <div id="dsRespWrap" style="margin:.3rem 0;display:none"><label id="dsRespLabel" style="display:block;font-weight:700;margin:.1rem 0 .25rem"></label><textarea id="dsResp" rows="3" style="width:100%"></textarea></div>
+      <label id="dsNameLabel" style="display:block;font-weight:700;margin:.4rem 0 .25rem"></label>
+      <input id="dsName" type="text" autocomplete="name" value="${esc((S.user && S.user.name) || '')}" style="width:100%" />
+      <label style="display:flex;gap:.55rem;align-items:flex-start;margin:.7rem 0 .2rem"><input type="checkbox" id="dsAgree" style="margin-top:.25rem;width:1.1rem;height:1.1rem" /><span id="dsCheck"></span></label>
+      <div class="actions" style="justify-content:space-between;flex-wrap:wrap;gap:.4rem">
+        <button class="btn ghost" id="dsDecline" style="color:#b91c1c"></button>
+        <div style="display:flex;gap:.4rem">${opts.blocking ? '' : '<button class="btn ghost" id="dsLater"></button>'}<button class="btn" id="dsSign" disabled></button></div></div>
+    </div></div>`;
+  const close = () => host.innerHTML = '';
+  const name = $('dsName'), chk = $('dsAgree'), btn = $('dsSign');
+  const sync = () => { btn.disabled = !(chk.checked && name.value.trim().length >= 2); };
+  const ui = () => (vd.ui && vd.ui[lang]) || (vd.ui && vd.ui.en) || {};
+  const applyLang = (l) => {
+    lang = l; const u = ui();
+    $('dsTitle').textContent = (vd.bodies[l] && vd.bodies[l].title) || vd.title || '(Untitled)';
+    $('dsMeta').textContent = `${DOC_CAT_LABEL[vd.category] || 'Document'}${vd.from ? ` · ${u.fromLabel || 'From'} ${vd.from}` : ''}${vd.due_date ? ` · ${u.dueLabel || 'Due'} ${docDate(vd.due_date)}` : ''}`;
+    $('dsBody').textContent = (vd.bodies[l] && vd.bodies[l].body) || vd.body || '';
+    $('dsAttest').textContent = (vd.attest && vd.attest[l]) || (vd.attest && vd.attest.en) || '';
+    $('dsCheck').textContent = (vd.attest && vd.attest[l]) || (vd.attest && vd.attest.en) || '';
+    $('dsNameLabel').textContent = u.nameLabel || 'Type your full name to sign';
+    name.placeholder = u.namePlaceholder || '';
+    $('dsSign').textContent = (vd.action_label && vd.action_label[l]) || (vd.action_label && vd.action_label.en) || 'Sign';
+    $('dsDecline').textContent = u.decline || 'I decline to sign';
+    if ($('dsLater')) $('dsLater').textContent = u.later || 'Later';
+    $('dsRespLabel').textContent = u.responseLabel || '';
+    $('dsResp').placeholder = u.responsePlaceholder || '';
+    $('dsRespWrap').style.display = vd.allow_response ? '' : 'none';
+    host.querySelectorAll('[data-dl]').forEach(b => b.classList.toggle('active', b.dataset.dl === l));
+  };
+  host.querySelectorAll('[data-dl]').forEach(b => b.onclick = () => applyLang(b.dataset.dl));
+  name.oninput = sync; chk.onchange = sync;
+  if ($('dsLater')) $('dsLater').onclick = close;
+  host.querySelector('.modal-bg').onclick = (e) => { if (!opts.blocking && e.target.classList.contains('modal-bg')) close(); };
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try { await api(`/hrdocs/mine/${aid}/sign`, { method: 'POST', body: JSON.stringify({ full_name: name.value.trim(), agree: chk.checked, lang, response_text: $('dsResp') ? $('dsResp').value : '' }) }); close(); toast('Signed ✓ — thank you'); refreshMyDocs(); if (opts.onDone) opts.onDone(); }
+    catch (e) { $('dsErr').textContent = e.message; sync(); }
+  };
+  $('dsDecline').onclick = async () => {
+    const u = ui();
+    if (!confirm(u.declineConfirm || 'Record that you declined to sign? Your manager will be notified.')) return;
+    const reason = prompt((u.declineReasonLabel || 'Reason (optional)') + ':') || '';
+    try { await api(`/hrdocs/mine/${aid}/decline`, { method: 'POST', body: JSON.stringify({ reason, lang }) }); close(); toast('Recorded — your manager has been notified.'); refreshMyDocs(); if (opts.onDone) opts.onDone(); }
+    catch (e) { $('dsErr').textContent = e.message; }
+  };
+  applyLang(lang); sync();
 }
 
 // ── My Schedule: the staff member's own shifts (set by managers), by period ───

@@ -37,6 +37,7 @@ app.use('/api/alerts', require('./routes/alerts'));
 app.use('/api/serviceflow', require('./routes/serviceflow'));
 app.use('/api/invscan', require('./routes/invscan'));
 app.use('/api/timeclock', require('./routes/timeclock'));
+app.use('/api/hrdocs', require('./routes/hrdocs'));   // staff review & e-sign HR documents (proxy)
 app.use('/api/translate', require('./routes/translate'));
 app.use('/api/stream', require('./routes/stream'));
 app.use('/api/wl-feed', require('./routes/wl-feed'));   // read feed for the Management app (service key)

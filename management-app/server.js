@@ -4,6 +4,8 @@ const path = require('path');
 const { migrate } = require('./db/schema');
 
 migrate();
+// Seed the built-in HR-document template library (idempotent — INSERT OR IGNORE).
+try { require('./lib/hrdocs').seedTemplates(require('./db/database')); } catch (e) { console.error('seedTemplates skipped:', e.message); }
 // Front-desk host accounts are created by the seed only, not auto-provisioned on
 // boot — so a production directory reflects exactly the staff that were added.
 // (SEED_DIRECTORY=1 opts back into auto-creating the host1..10 demo accounts.)
@@ -93,6 +95,9 @@ app.use('/api/wl-staff', require('./routes/wlstaff'));   // service-key: validat
 app.use('/api/sms', require('./routes/sms'));
 app.use('/api/translate', require('./routes/translate'));
 app.use('/api/timeclock', require('./routes/timeclock'));
+// Staff HR documents (manager-authored, e-signable). Mounted before the '/api' core
+// router so its staff self-service routes accept the Waitlist service key (?as=email).
+app.use('/api/hrdocs', require('./routes/hrdocs'));
 // Mounted before the '/api' core router: schedule's /mine accepts the Waitlist
 // service key (core's verifyToken would otherwise reject the keyless request).
 app.use('/api/schedule', require('./routes/schedule'));
@@ -127,6 +132,8 @@ if (require.main === module) {
   try { require('./routes/timeclock').startDayTaskMorningRecheckSweep(); } catch { /* optional */ }
   // Remind staff who finished a day but haven't signed off (confirmed/disputed) their worked hours.
   try { require('./routes/timeclock').startHoursSignoffReminderSweep(); } catch { /* optional */ }
+  // Remind staff with unsigned HR documents; promote overdue ones to a hard gate.
+  try { require('./routes/hrdocs').startHrDocReminderSweep(); } catch { /* optional */ }
   // Auto-purge clock-kiosk punch photos older than the retention window (default 90 days).
   try { require('./routes/timeclock').startPunchPhotoPurge(); } catch { /* optional */ }
   // Weekly schedule auto-roll for locations that opted in.

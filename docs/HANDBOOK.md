@@ -1,6 +1,6 @@
 # Phở Hà Nội — Platform Handbook
 
-_Last updated: December 4, 2026_
+_Last updated: December 5, 2026_
 
 One reference for the whole system: how the apps fit together, the full back-end
 database design, the day-to-day workflows, and a role-by-role guide you can hand
@@ -849,6 +849,39 @@ re-sign of a changed policy (the previous signed PDF stays on file). State lives
 **Who's signed:** **Reports → Acknowledgments** lists every active staff member with their status
 (signed / not signed / old version), the date & language they signed, filterable by location and status,
 with CSV/Excel export (`GET /reports/hours-ack`).
+
+**Staff HR documents — author, assign, review & e-sign (2026-12-05).** The generalization of the
+one-time acknowledgment into **manager-authored, assignable documents**: warnings, policy
+acknowledgments, performance reviews, notices — anything staff must read and sign, kept on file for
+performance review, audit or a dispute. Authors (any **manage**-cap role: Owner, Advanced Admin,
+Admin, HR, GM, Regional, Manager, …) work in a new **📝 Documents** section.
+* **Author.** Start from a **template** (a seeded library of ~35 across Disciplinary, Policy,
+  Onboarding, Performance and General — Written/Final Warning, PIP, Handbook/Harassment/Food-Safety
+  acknowledgments, Wage/At-Will notices, Performance Review, General Notice, …; org-admins manage the
+  library via **📚 Templates**) or a **blank** document. Templates carry plain-English bodies with
+  `[bracketed]` fill-in hints — *not legal advice; the legally-loaded ones (wage notice, arbitration,
+  at-will, meal-break) should be reviewed by HR/counsel for your state.*
+* **Multilingual (EN/ES/VI).** The author writes the authoritative version and clicks **🌐
+  Auto-translate** to machine-draft the other two (via the existing `lib/translate`, chunked to clear
+  its 500-char cap) into **editable boxes they review before sending**. The signed record captures
+  which language each staffer actually read & signed.
+* **Per-document signing mode** (author's choice): **View** (confirm viewed) · **Acknowledge receipt**
+  (default for warnings — "I received and reviewed this," *not* agreement) · **Agree to terms**; plus a
+  toggle to **allow a written employee response** (saved with the record — good for rebuttals).
+* **Enforcement** (per document): **Required first** (hard gate — takes over the app on next login
+  until completed) · **Prompt at clock-in** (auto-prompt + banner) · **Reminder only** (message +
+  banner). An optional **due date** auto-promotes an overdue document to the hard gate and nudges the
+  staffer daily (a 3-hourly sweep). Signing is **typed name + checkbox** → a PDF (DejaVu font, so
+  VI/ES render) filed in the staffer's **document folder**, with a `staff_acknowledgments` record
+  (policy `hr_doc`). Staff can also **decline** (recorded + author notified), and a manager can add an
+  in-person **witness note** ("presented, employee refused to sign").
+* **Where staff sign:** **📄 My Documents** in **both** the console (staff-views) and the Staff PWA
+  (service-key proxy), plus the must-sign-first gate on load.
+* **Track / audit:** the document **detail** shows per-staff status, responses, witness notes and each
+  **signed PDF**; **Reports → Documents** rolls up signing status across documents. Visible to Owner /
+  Advanced Admin / Admin and the **signer's own manager(s)** only — disciplinary records stay
+  sensitive. Tables `hr_documents` + `hr_document_assignments`; routes under `/api/hrdocs/*`
+  (author + `/mine*` staff self-service). SW mgmt **v271** / staff **v103**.
 
 **Payroll timesheet report** (Reports → Timesheets). Reads clocked hours straight from
 `time_entries` (completed shifts only — `worked_minutes` set), grouped per staff member,

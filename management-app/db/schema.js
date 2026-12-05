@@ -1065,6 +1065,69 @@ function migrate() {
     CREATE INDEX IF NOT EXISTS idx_staff_ack ON staff_acknowledgments(user_id, policy, version);
   `);
 
+  // ── Staff HR documents (manager-authored, e-signable) ───────────────────────
+  // A manager/admin authors a document (optionally from a reusable template),
+  // in up to three languages (EN/ES/VI), then assigns it to staff who must
+  // review and e-sign it. The signed PDF is filed in each staffer's
+  // staff_documents folder (document_pdf_id on the assignment) and the signing
+  // event is recorded in staff_acknowledgments (reusing the typed-name + checkbox
+  // model, policy = 'hr_doc').
+  //   kind='template' → a reusable library entry (no assignments)
+  //   kind='document' → an authored instance that gets assigned & signed
+  //   body = JSON { en:{title,body}, es:{title,body}, vi:{title,body} }
+  //   sign_mode = 'view' | 'receipt' | 'agree'
+  //   enforcement = 'block' (required first) | 'clockin' (prompt at clock-in) | 'reminder'
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS hr_documents (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind           TEXT NOT NULL DEFAULT 'document',
+      template_key   TEXT,                               -- stable key for built-in seeded templates
+      category       TEXT NOT NULL DEFAULT 'general',    -- disciplinary|policy|onboarding|performance|general
+      title          TEXT NOT NULL,
+      body           TEXT,                               -- JSON { en:{title,body}, es:{...}, vi:{...} }
+      primary_lang   TEXT NOT NULL DEFAULT 'en',
+      sign_mode      TEXT NOT NULL DEFAULT 'receipt',    -- view | receipt | agree
+      enforcement    TEXT NOT NULL DEFAULT 'clockin',    -- block | clockin | reminder
+      allow_response INTEGER NOT NULL DEFAULT 0,         -- let the signer add a written response
+      status         TEXT NOT NULL DEFAULT 'draft',      -- draft | sent | archived
+      version        INTEGER NOT NULL DEFAULT 1,
+      due_date       TEXT,                               -- ISO date the signer should sign by (optional)
+      location_id    INTEGER REFERENCES locations(id),
+      author_id      INTEGER REFERENCES users(id),
+      created_at     TEXT DEFAULT (datetime('now')),
+      updated_at     TEXT,
+      sent_at        TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_hr_documents ON hr_documents(kind, status, id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_hr_tmpl_key ON hr_documents(template_key) WHERE template_key IS NOT NULL;
+
+    -- One row per (document, staff) assignment: review/sign status + the signed
+    -- artifact. ack_id → staff_acknowledgments (signing event); document_pdf_id →
+    -- staff_documents (the filed PDF).
+    CREATE TABLE IF NOT EXISTS hr_document_assignments (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      document_id     INTEGER NOT NULL REFERENCES hr_documents(id) ON DELETE CASCADE,
+      user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status          TEXT NOT NULL DEFAULT 'pending',   -- pending | viewed | signed | declined
+      lang            TEXT,                              -- language the staffer read & signed in
+      full_name       TEXT,                              -- typed signature name
+      response_text   TEXT,                              -- optional employee written response
+      decline_reason  TEXT,                              -- reason if the staffer declined
+      witness_note    TEXT,                              -- manager note (e.g. "presented, employee refused to sign")
+      ack_id          INTEGER REFERENCES staff_acknowledgments(id) ON DELETE SET NULL,
+      document_pdf_id INTEGER REFERENCES staff_documents(id) ON DELETE SET NULL,
+      assigned_by     INTEGER REFERENCES users(id),
+      assigned_at     TEXT DEFAULT (datetime('now')),
+      viewed_at       TEXT,
+      signed_at       TEXT,
+      reminders       INTEGER NOT NULL DEFAULT 0,
+      last_reminded_at TEXT,
+      UNIQUE(document_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_hr_assign_user ON hr_document_assignments(user_id, status, id);
+    CREATE INDEX IF NOT EXISTS idx_hr_assign_doc ON hr_document_assignments(document_id, id);
+  `);
+
   // ── Toast POS integration (read-only) ──────────────────────────────────────
   // Maps each of our locations to a Toast restaurant GUID, and records every data
   // pull so a sync can resume and be audited. The Toast API client itself is

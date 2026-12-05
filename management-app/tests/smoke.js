@@ -2550,6 +2550,85 @@ const check = (name, ok, detail = '') => {
       const sbBad = await fetch(base + '/api/shiftboard/board?slug=nope-' + Date.now());
       check('shiftboard unknown slug → 404', sbBad.status === 404, 'status=' + sbBad.status);
     }
+
+    // ── Staff HR documents (manager-authored, multilingual, e-signable) ─────────
+    {
+      const hdb = require('../db/database');
+      // Meta + the seeded template library.
+      const meta = await j(await fetch(base + '/api/hrdocs/meta', { headers: H(token) }));
+      check('hrdocs meta: 3 languages + sign modes + templates seeded', Array.isArray(meta.languages) && meta.languages.length === 3 && Array.isArray(meta.signModes) && meta.templates.length >= 20, JSON.stringify({ langs: (meta.languages || []).length, tmpl: (meta.templates || []).length }));
+      const tmpl = (meta.templates || []).find(t => t.template_key === 'disc_written');
+      check('built-in "Written Warning" template present', !!tmpl, JSON.stringify((meta.templates || []).slice(0, 2)));
+      const tmplFull = await j(await fetch(base + '/api/hrdocs/templates', { headers: H(token) }));
+      check('template bodies carry English content', tmplFull.templates.some(t => t.body && t.body.en && t.body.en.body && t.body.en.body.length > 20));
+
+      // Create a document from the Written Warning template, overriding to a hard gate.
+      const mk = await j(await fetch(base + '/api/hrdocs/documents', { method: 'POST', headers: H(token),
+        body: JSON.stringify({ template_id: tmpl.id, title: 'ZZ Smoke Written Warning', enforcement: 'block', due_date: '2099-01-01', location_id: loc1 }) }));
+      check('author creates a document from a template (draft)', mk.success === true && mk.id > 0, JSON.stringify(mk));
+      const docId = mk.id;
+      check('new document starts as draft', hdb.prepare('SELECT status FROM hr_documents WHERE id=?').get(docId).status === 'draft');
+
+      // Edit it, then auto-draft the ES/VI translations (network-tolerant: partial is OK).
+      const ed = await fetch(base + `/api/hrdocs/documents/${docId}`, { method: 'PUT', headers: H(token),
+        body: JSON.stringify({ body: { en: { title: 'ZZ Smoke Written Warning', body: 'You were late three times this month. Please arrive on time for every shift going forward.' }, es: { title: '', body: '' }, vi: { title: '', body: '' } } }) });
+      check('author edits a draft document', ed.status === 200, 'status=' + ed.status);
+      const tr = await fetch(base + `/api/hrdocs/documents/${docId}/translate`, { method: 'POST', headers: H(token), body: JSON.stringify({ from: 'en' }) });
+      const trJson = await tr.json().catch(() => ({}));
+      check('auto-translate returns ES + VI drafts (manager reviews)', tr.status === 200 && trJson.body && 'es' in trJson.body && 'vi' in trJson.body, 'status=' + tr.status);
+
+      // Assign to a staff member → locks content + notifies them.
+      const hStaff = hdb.prepare("SELECT id, email, name FROM users WHERE is_active=1 AND location_id=? AND role='employee' AND email IS NOT NULL AND email<>'' ORDER BY id LIMIT 1").get(loc1);
+      const msgBefore = hdb.prepare("SELECT COUNT(*) c FROM messages WHERE subject LIKE 'New document to review:%'").get().c;
+      const asg = await j(await fetch(base + `/api/hrdocs/documents/${docId}/assign`, { method: 'POST', headers: H(token), body: JSON.stringify({ user_ids: [hStaff.id] }) }));
+      check('author assigns the document to staff (+notifies)', asg.success === true && asg.added === 1 && hdb.prepare("SELECT COUNT(*) c FROM messages WHERE subject LIKE 'New document to review:%'").get().c > msgBefore, JSON.stringify(asg));
+      check('assigning locks the document (status=sent)', hdb.prepare('SELECT status FROM hr_documents WHERE id=?').get(docId).status === 'sent');
+      const editLocked = await fetch(base + `/api/hrdocs/documents/${docId}`, { method: 'PUT', headers: H(token), body: JSON.stringify({ title: 'nope' }) });
+      check('a sent document can no longer be edited (409)', editLocked.status === 409, 'status=' + editLocked.status);
+
+      // Staff side (via the Waitlist service-key proxy identity).
+      const SKH = { 'X-Service-Key': 'dev-floorplan-key', 'Content-Type': 'application/json' };
+      const asEmail = encodeURIComponent(hStaff.email);
+      const mine = await j(await fetch(base + `/api/hrdocs/mine?as=${asEmail}`, { headers: SKH }));
+      const row = (mine.documents || []).find(d => d.document_id === docId);
+      check('staff sees the assigned document in My Documents', !!row && row.status === 'pending', JSON.stringify(row));
+      const pend = await j(await fetch(base + `/api/hrdocs/mine/pending?as=${asEmail}`, { headers: SKH }));
+      check('gate payload lists it under the blocking tier', (pend.blocking || []).some(b => b.document_id === docId), JSON.stringify({ n: pend.count, blocking: (pend.blocking || []).length }));
+      const aid = row.assignment_id;
+      const readDoc = await j(await fetch(base + `/api/hrdocs/mine/${aid}?as=${asEmail}`, { headers: SKH }));
+      check('reading the document returns localized content + marks it viewed', readDoc.title === 'ZZ Smoke Written Warning' && readDoc.body.includes('late') && hdb.prepare('SELECT status FROM hr_document_assignments WHERE id=?').get(aid).status === 'viewed', JSON.stringify({ t: readDoc.title, st: readDoc.status }));
+      check('receipt-mode attestation makes clear signing ≠ agreement', readDoc.sign_mode === 'receipt' && /receipt/i.test(readDoc.attest.en) && readDoc.allow_response === true, JSON.stringify({ mode: readDoc.sign_mode, resp: readDoc.allow_response }));
+
+      // Sign it (typed name + checkbox) with a written response.
+      const sign = await j(await fetch(base + `/api/hrdocs/mine/${aid}/sign?as=${asEmail}`, { method: 'POST', headers: SKH, body: JSON.stringify({ full_name: 'ZZ Smoke Staff', agree: true, lang: 'en', response_text: 'I disagree about one of the dates.' }) }));
+      check('staff e-signs → PDF filed in their document folder', sign.success === true && sign.document_id > 0 && hdb.prepare('SELECT mime FROM staff_documents WHERE id=?').get(sign.document_id).mime === 'application/pdf', JSON.stringify(sign));
+      const asgRow = hdb.prepare('SELECT status, full_name, response_text, document_pdf_id FROM hr_document_assignments WHERE id=?').get(aid);
+      check('assignment records signed status + name + written response', asgRow.status === 'signed' && asgRow.full_name === 'ZZ Smoke Staff' && /disagree/.test(asgRow.response_text || ''), JSON.stringify(asgRow));
+      const sePdf = await fetch(base + `/api/hrdocs/mine/${aid}/pdf?as=${asEmail}`, { headers: { 'X-Service-Key': 'dev-floorplan-key' } });
+      check('staff can view their own signed copy (PDF)', sePdf.status === 200 && (sePdf.headers.get('content-type') || '').includes('pdf'), 'status=' + sePdf.status);
+      const gone = await j(await fetch(base + `/api/hrdocs/mine/pending?as=${asEmail}`, { headers: SKH }));
+      check('signed document drops out of the gate', !(gone.blocking || []).some(b => b.document_id === docId), JSON.stringify({ n: gone.count }));
+
+      // Author sees the signed status + can retrieve the signed PDF.
+      const detail = await j(await fetch(base + `/api/hrdocs/documents/${docId}`, { headers: H(token) }));
+      const da = (detail.assignments || []).find(a => a.id === aid);
+      check('author sees the assignment signed + response, with counts', detail.document.counts.signed === 1 && da && da.status === 'signed' && /disagree/.test(da.response_text || ''), JSON.stringify({ c: detail.document.counts, st: da && da.status }));
+      const authPdf = await fetch(base + `/api/hrdocs/documents/${docId}/assignment/${aid}/pdf`, { headers: H(token) });
+      check('author can retrieve the signed PDF', authPdf.status === 200 && (authPdf.headers.get('content-type') || '').includes('pdf'), 'status=' + authPdf.status);
+
+      // Decline flow on a second (free-form) document.
+      const mk2 = await j(await fetch(base + '/api/hrdocs/documents', { method: 'POST', headers: H(token),
+        body: JSON.stringify({ title: 'ZZ Smoke Notice', category: 'general', sign_mode: 'receipt', enforcement: 'reminder', body: { en: { title: 'ZZ Smoke Notice', body: 'Please note the schedule change.' }, es: { title: '', body: '' }, vi: { title: '', body: '' } } }) }));
+      await fetch(base + `/api/hrdocs/documents/${mk2.id}/assign`, { method: 'POST', headers: H(token), body: JSON.stringify({ user_ids: [hStaff.id] }) });
+      const mine2 = await j(await fetch(base + `/api/hrdocs/mine?as=${asEmail}`, { headers: SKH }));
+      const aid2 = (mine2.documents.find(d => d.document_id === mk2.id) || {}).assignment_id;
+      const decline = await j(await fetch(base + `/api/hrdocs/mine/${aid2}/decline?as=${asEmail}`, { method: 'POST', headers: SKH, body: JSON.stringify({ reason: 'I do not agree.' }) }));
+      check('staff can decline to sign (recorded + author notified)', decline.success === true && hdb.prepare('SELECT status, decline_reason FROM hr_document_assignments WHERE id=?').get(aid2).status === 'declined', JSON.stringify(decline));
+
+      // Permission: author routes require a manage-cap token.
+      const unauth = await fetch(base + '/api/hrdocs/documents');
+      check('author document list requires auth (401)', unauth.status === 401, 'status=' + unauth.status);
+    }
   } catch (e) {
     fail++; console.log('  FAIL  exception: ' + e.message);
   } finally {

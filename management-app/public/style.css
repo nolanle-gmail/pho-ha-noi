@@ -1159,3 +1159,6 @@ button.ship-ord.pick .mono { color: var(--muted); }
 .mt-cm-send { flex-shrink: 0; }
 .mt-lightbox { position: fixed; inset: 0; z-index: 1000; background: rgba(20, 14, 8, .82); display: flex; align-items: center; justify-content: center; padding: 20px; cursor: zoom-out; }
 .mt-lightbox img { max-width: 92vw; max-height: 85vh; border-radius: 12px; box-shadow: 0 10px 40px rgba(0,0,0,.5); }
+
+/* HR document editor — compact field labels. */
+label.fl { display: block; font-weight: 600; font-size: .82rem; margin: 0 0 .2rem; color: var(--muted, #6b7280); }

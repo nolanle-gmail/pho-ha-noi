@@ -175,6 +175,8 @@ async function boot() {
   const staffable = await api('/inventory/locations?type=staffable').catch(() => []);
   S.ckLocId = (staffable.find(l => l.type === 'central_kitchen') || {}).id || S.ckLocId || null;
   S.myLocType = S.user.location_id ? ((staffable.find(l => String(l.id) === String(S.user.location_id)) || {}).type || null) : null;
+  // HR documents assigned to me (drives the 📄 My Documents section + its pending badge + the gate).
+  try { const md = await api('/hrdocs/mine'); S.myDocCount = (md.documents || []).length; S.myDocPending = md.pending || 0; } catch { S.myDocCount = 0; S.myDocPending = 0; }
   const picker = $('locPicker');
   const seesAll = roleScopeOf(S.user.role) === 'all';
   if (seesAll && S.locations.length) {
@@ -214,6 +216,7 @@ async function boot() {
   refreshUnread();
   refreshChatUnread();    // seed the chat badge so the sidebar count includes chat from load
   setupMessageStream();   // live badge/inbox the moment a message arrives
+  checkDocGate();         // surface any must-sign-first HR documents before the staffer can continue
   // Keep this device's push subscription fresh when notifications are already on.
   if (pushSupported() && Notification.permission === 'granted') subscribePush().catch(() => { /* offline */ });
 }
@@ -264,11 +267,13 @@ const SECTIONS = [
   ['service', '🛎️', 'Service', 'manage'],
   ['locations', '📍', 'Locations', 'manage'],
   ['staff', '👥', 'Staff', 'manage'],
+  ['documents', '📝', 'Documents', 'manage'],
   ['myschedule', '🗓️', 'My Schedule', 'scheduled'],
   ['mytasks', '✅', 'My Tasks', 'scheduled'],
   ['mytables', '🍽️', 'My Tables', 'floor'],
   ['alerts', '🔔', 'Alerts', 'floor'],
   ['myhours', '⏱️', 'My Hours', 'scheduled'],
+  ['mydocs', '📄', 'My Documents', 'scheduled'],
   ['scan', '📠', 'Scan', 'scheduled'],
   ['inventory', '📦', 'Inventory', 'ops'],
   ['central', '🏭', 'Central Kitchen', 'central'],
@@ -298,12 +303,16 @@ const canSeeSection = (key, cap) => key === 'central'
     // Central Kitchen or Warehouse worker sees it after login and can pick an order to ship. Plus hub leadership.
     : key === 'distribution'
       ? (myCap('central') || S.myLocType === 'central_kitchen' || S.myLocType === 'warehouse')
-      : myCap(cap);
+      // My Documents shows for any scheduled staffer, and for anyone (incl. all-location
+      // leaders) who actually has a document assigned to them to review/sign.
+      : key === 'mydocs'
+        ? (myCap('scheduled') || S.myDocCount > 0)
+        : myCap(cap);
 const allowedSections = () => SECTIONS.filter(s => canSeeSection(s[0], s[3]) && (s[0] !== 'warehouse' || (S.warehouses && S.warehouses.length)));
 
 function renderSidebar() {
   $('sidebarNav').innerHTML = allowedSections().map(([k, icon, label]) =>
-    `<button class="nav-item ${S.section === k ? 'active' : ''}" data-section="${k}"><span class="nav-icon">${icon}</span>${esc(label)}${k === 'messages' && navUnread() ? `<span class="nav-badge">${navUnread()}</span>` : ''}${k === 'alerts' && S.alertCount ? `<span class="nav-badge">${S.alertCount}</span>` : ''}</button>`
+    `<button class="nav-item ${S.section === k ? 'active' : ''}" data-section="${k}"><span class="nav-icon">${icon}</span>${esc(label)}${k === 'messages' && navUnread() ? `<span class="nav-badge">${navUnread()}</span>` : ''}${k === 'alerts' && S.alertCount ? `<span class="nav-badge">${S.alertCount}</span>` : ''}${k === 'mydocs' && S.myDocPending ? `<span class="nav-badge">${S.myDocPending}</span>` : ''}</button>`
   ).join('');
   $('sidebarNav').querySelectorAll('button').forEach(b => b.onclick = () => showSection(b.dataset.section));
 }
@@ -446,6 +455,8 @@ function showSection(section) {
   // My Hours opens fresh each visit: start at today and let the view auto-pick (Daily, widening
   // to Weekly / Bi-weekly only if older days still need the staffer's sign-off).
   if (section === 'myhours') { S._hoursAuto = true; S.hoursAnchor = null; S.hoursKind = 'daily'; renderMyHoursMgmt(); return; }
+  if (section === 'documents') { S.docView = 'list'; S.docDetailId = null; renderDocsAuthor(); return; }
+  if (section === 'mydocs') { renderMyDocs(); return; }
   const fn = { overview: renderOverview, myschedule: renderMySchedule, mytasks: renderMyTasks, mytables: renderMyTables, alerts: renderMyAlerts, myhours: renderMyHoursMgmt, scan: renderStaffScan, deliveries: renderDeliveries, distribution: renderDistribution, integrations: renderIntegrations, financials: renderFinancials, salesanalytics: renderToastAnalytics, toastorders: renderToastOrders, serviceflow: renderServiceFlow }[section];
   (fn || (() => renderPlaceholder(meta ? meta[2] : 'Section', '📄', '')))();
 }
@@ -5654,6 +5665,382 @@ async function viewMySignedAck() {
   } catch (e) { toast(e.message, true); }
 }
 
+// ══════════════════════ Staff HR documents (review / e-sign) ══════════════════
+const DOC_CAT_LABEL = { disciplinary: 'Disciplinary', policy: 'Policy', onboarding: 'Onboarding', performance: 'Performance', general: 'Notice' };
+const DOC_STATUS_BADGE = {
+  pending: '<span class="badge gray">Not started</span>', viewed: '<span class="badge low">👀 Viewed</span>',
+  signed: '<span class="badge ok">✓ Signed</span>', declined: '<span class="badge out">Declined</span>',
+};
+const docDate = (s) => !s ? '' : new Date(s.length <= 10 ? s + 'T00:00:00' : s).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+
+// Refresh my-document counts (sidebar badge + the My Documents section gating).
+async function refreshMyDocs() {
+  try { const md = await api('/hrdocs/mine'); S.myDocCount = (md.documents || []).length; S.myDocPending = md.pending || 0; renderSidebar(); } catch { /* keep */ }
+}
+
+// Must-sign-first gate: on load, surface any blocking HR document the staffer has to
+// complete before using the rest of the app. Clock-in-tier docs get a one-time nudge.
+async function checkDocGate() {
+  let p; try { p = await api('/hrdocs/mine/pending'); } catch { return; }
+  S.myDocPending = p.count || 0; renderSidebar();
+  if (p.blocking && p.blocking.length) { openDocSignModal(p.blocking[0].assignment_id, { blocking: true, onDone: checkDocGate }); return; }
+  if (p.clockin && p.clockin.length && !S._docClockinShown) {
+    S._docClockinShown = true;
+    openDocSignModal(p.clockin[0].assignment_id, { onDone: () => { refreshMyDocs(); } });
+  }
+}
+
+// My Documents — the staffer's list of documents to review / sign, and signed history.
+async function renderMyDocs() {
+  let d; try { d = await api('/hrdocs/mine'); } catch (e) { $('view').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  S.myDocCount = (d.documents || []).length; S.myDocPending = d.pending || 0; renderSidebar();
+  const card = (x) => {
+    const act = x.status === 'signed'
+      ? `<button class="btn sm ghost" data-doc-pdf="${x.assignment_id}">View signed copy</button>`
+      : x.status === 'declined'
+        ? `<button class="btn sm ghost" data-doc-open="${x.assignment_id}">Review again</button>`
+        : `<button class="btn sm" data-doc-open="${x.assignment_id}">Open &amp; review</button>`;
+    const due = x.due_date ? `<span class="badge ${x.status === 'signed' || x.status === 'declined' ? 'gray' : 'low'}">Due ${docDate(x.due_date)}</span>` : '';
+    return `<div class="card" style="padding:.8rem .9rem;margin-bottom:.5rem">
+      <div class="row-between" style="gap:.6rem;flex-wrap:wrap;align-items:flex-start">
+        <div style="min-width:0"><div style="font-weight:700">${esc(x.title || '(Untitled)')}</div>
+          <div class="sub" style="color:var(--muted);font-size:.8rem;margin-top:.15rem">${DOC_CAT_LABEL[x.category] || 'Document'} · assigned ${docDate(x.assigned_at)}${x.signed_at ? ` · signed ${docDate(x.signed_at)}` : ''}</div></div>
+        <div style="display:flex;gap:.4rem;align-items:center;flex-wrap:wrap">${DOC_STATUS_BADGE[x.status] || ''}${due}</div>
+      </div>
+      <div style="margin-top:.5rem;display:flex;gap:.4rem;flex-wrap:wrap">${act}</div>
+    </div>`;
+  };
+  const pending = (d.documents || []).filter(x => x.status === 'pending' || x.status === 'viewed');
+  const done = (d.documents || []).filter(x => x.status === 'signed' || x.status === 'declined');
+  $('view').innerHTML = `
+    <div class="overview-hero"><h2>My Documents</h2><p>Documents from management to review and sign. Your signed copies are kept on file.</p></div>
+    ${pending.length ? `<div style="margin:.2rem 0 .5rem;padding:.6rem .8rem;border-radius:10px;background:var(--gold-soft,#fef3c7);color:var(--gold-strong,#92400e);font-weight:600">✍️ You have ${pending.length} document${pending.length === 1 ? '' : 's'} to review and sign.</div>` : ''}
+    <div class="section">${pending.map(card).join('') || '<p class="sub" style="color:var(--muted)">Nothing to sign right now. 🎉</p>'}</div>
+    ${done.length ? `<h3 style="margin:1rem 0 .4rem;font-size:1rem">Signed &amp; past documents</h3><div class="section">${done.map(card).join('')}</div>` : ''}`;
+  $('view').querySelectorAll('[data-doc-open]').forEach(b => b.onclick = () => openDocSignModal(+b.dataset.docOpen, { onDone: renderMyDocs }));
+  $('view').querySelectorAll('[data-doc-pdf]').forEach(b => b.onclick = () => viewMyDocPdf(+b.dataset.docPdf));
+}
+
+async function viewMyDocPdf(aid) {
+  try {
+    const res = await fetch(`/api/hrdocs/mine/${aid}/pdf`, { headers: { Authorization: 'Bearer ' + S.token } });
+    if (!res.ok) throw new Error('Could not open your signed copy.');
+    const url = URL.createObjectURL(await res.blob());
+    window.open(url, '_blank'); setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) { toast(e.message, true); }
+}
+
+// The signing screen: read the document (in your language), type your name, tick the
+// box, sign. Optional written response, and a decline option. `blocking` hides the
+// "Later" escape so a required-first document must be completed.
+async function openDocSignModal(aid, opts = {}) {
+  let v; try { v = await api(`/hrdocs/mine/${aid}`); } catch (e) { toast(e.message, true); return; }
+  if (v.status === 'signed') { viewMyDocPdf(aid); return; }
+  const host = $('modalHost');
+  const filled = (v.filled_langs && v.filled_langs.length) ? v.filled_langs : [v.lang];
+  const nav = (navigator.language || '').slice(0, 2).toLowerCase();
+  let lang = filled.includes(v.lang) ? v.lang : (filled.includes(nav) ? nav : filled[0]);
+  const LANGLBL = { en: 'English', es: 'Español', vi: 'Tiếng Việt' };
+  const langBtns = filled.length > 1 ? filled.map(l => `<button type="button" class="btn sm ghost" data-dl="${l}">${esc(LANGLBL[l] || l)}</button>`).join('') : '';
+  host.innerHTML = `<div class="modal-bg"><div class="modal" style="max-width:620px">
+      <div class="row-between" style="gap:.6rem;align-items:center;flex-wrap:wrap"><h3 id="dsTitle" style="margin:0"></h3><div style="display:flex;gap:.3rem">${langBtns}</div></div>
+      <div class="sub" id="dsMeta" style="color:var(--muted);font-size:.8rem;margin:.1rem 0 .3rem"></div>
+      <div class="err" id="dsErr"></div>
+      <div id="dsBody" style="max-height:min(42vh,340px);overflow:auto;border:1px solid var(--line,#e5e7eb);border-radius:10px;padding:.75rem .9rem;margin:.4rem 0 .6rem;background:var(--card,#fff);white-space:pre-wrap"></div>
+      <div id="dsAttest" style="font-weight:600;margin:.3rem 0"></div>
+      <div id="dsRespWrap" style="margin:.3rem 0;display:none"><label id="dsRespLabel" style="display:block;font-weight:600;margin:.1rem 0 .25rem"></label><textarea id="dsResp" rows="3" style="width:100%"></textarea></div>
+      <label id="dsNameLabel" style="display:block;font-weight:600;margin:.4rem 0 .25rem"></label>
+      <input id="dsName" type="text" autocomplete="name" value="${esc((S.user && S.user.name) || '')}" style="width:100%" />
+      <label style="display:flex;gap:.5rem;align-items:flex-start;margin:.7rem 0 .2rem;cursor:pointer"><input type="checkbox" id="dsAgree" style="margin-top:.2rem" /><span id="dsCheck"></span></label>
+      <div class="actions" style="justify-content:space-between;flex-wrap:wrap;gap:.4rem">
+        <button class="btn ghost sm" id="dsDecline" style="color:var(--danger,#b91c1c)"></button>
+        <div style="display:flex;gap:.4rem">${opts.blocking ? '' : '<button class="btn ghost" id="dsLater"></button>'}<button class="btn" id="dsSign" disabled></button></div>
+      </div>
+    </div></div>`;
+  const close = () => host.innerHTML = '';
+  const name = $('dsName'), chk = $('dsAgree'), btn = $('dsSign');
+  const sync = () => { btn.disabled = !(chk.checked && name.value.trim().length >= 2); };
+  const ui = () => (v.ui && v.ui[lang]) || (v.ui && v.ui.en) || {};
+  const applyLang = (l) => {
+    lang = l; const u = ui();
+    const title = (v.bodies[l] && v.bodies[l].title) || v.title;
+    const body = (v.bodies[l] && v.bodies[l].body) || v.body;
+    $('dsTitle').textContent = title || '(Untitled)';
+    $('dsMeta').textContent = `${DOC_CAT_LABEL[v.category] || 'Document'}${v.from ? ` · ${u.fromLabel || 'From'} ${v.from}` : ''}${v.due_date ? ` · ${u.dueLabel || 'Due'} ${docDate(v.due_date)}` : ''}`;
+    $('dsBody').textContent = body || '';
+    $('dsAttest').textContent = (v.attest && v.attest[l]) || (v.attest && v.attest.en) || '';
+    $('dsCheck').textContent = (v.attest && v.attest[l]) || (v.attest && v.attest.en) || '';
+    $('dsNameLabel').textContent = u.nameLabel || 'Type your full name to sign';
+    name.placeholder = u.namePlaceholder || '';
+    $('dsSign').textContent = (v.action_label && v.action_label[l]) || (v.action_label && v.action_label.en) || 'Sign';
+    $('dsDecline').textContent = u.decline || 'I decline to sign';
+    if ($('dsLater')) $('dsLater').textContent = u.later || 'Later';
+    $('dsRespLabel').textContent = u.responseLabel || '';
+    $('dsResp').placeholder = u.responsePlaceholder || '';
+    $('dsRespWrap').style.display = v.allow_response ? '' : 'none';
+    host.querySelectorAll('[data-dl]').forEach(b => b.classList.toggle('ghost', b.dataset.dl !== l));
+  };
+  host.querySelectorAll('[data-dl]').forEach(b => b.onclick = () => applyLang(b.dataset.dl));
+  name.oninput = sync; chk.onchange = sync;
+  if ($('dsLater')) $('dsLater').onclick = close;
+  host.querySelector('.modal-bg').onclick = (e) => { if (!opts.blocking && e.target.classList.contains('modal-bg')) close(); };
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      await api(`/hrdocs/mine/${aid}/sign`, { method: 'POST', body: JSON.stringify({ full_name: name.value.trim(), agree: chk.checked, lang, response_text: $('dsResp') ? $('dsResp').value : '' }) });
+      close(); toast('Signed ✓ — thank you'); refreshMyDocs(); if (opts.onDone) opts.onDone();
+    } catch (e) { $('dsErr').textContent = e.message; sync(); }
+  };
+  $('dsDecline').onclick = async () => {
+    const u = ui();
+    if (!confirm(u.declineConfirm || 'Record that you declined to sign? Your manager will be notified.')) return;
+    const reason = prompt((u.declineReasonLabel || 'Reason (optional)') + ':') || '';
+    try { await api(`/hrdocs/mine/${aid}/decline`, { method: 'POST', body: JSON.stringify({ reason, lang }) }); close(); toast('Recorded — your manager has been notified.'); refreshMyDocs(); if (opts.onDone) opts.onDone(); }
+    catch (e) { $('dsErr').textContent = e.message; }
+  };
+  applyLang(lang); sync();
+}
+
+// ══════════════════════ Documents (author / manager side) ═════════════════════
+async function loadDocMeta() { if (!S._docMeta) S._docMeta = await api('/hrdocs/meta'); return S._docMeta; }
+
+async function renderDocsAuthor() {
+  if (S.docView === 'edit') return renderDocEditor();
+  if (S.docView === 'detail' && S.docDetailId) return renderDocDetail(S.docDetailId);
+  return renderDocList();
+}
+
+async function renderDocList() {
+  const filt = S.docFilter || '';
+  let d; try { d = await api('/hrdocs/documents' + (filt ? `?status=${filt}` : '')); } catch (e) { $('view').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const pill = (k, l) => `<button class="btn sm ${filt === k ? '' : 'ghost'}" data-df="${k}">${l}</button>`;
+  const canTmpl = ORG_ADMIN.includes(S.user.role);
+  const rows = (d.documents || []).map(x => {
+    const c = x.counts || {};
+    const prog = x.status === 'draft' ? '<span class="badge gray">Draft</span>' : x.status === 'archived' ? '<span class="badge gray">Archived</span>'
+      : `${c.signed || 0}/${c.assigned || 0} signed${c.declined ? ` · <span style="color:var(--danger,#b91c1c)">${c.declined} declined</span>` : ''}`;
+    return `<tr data-open="${x.id}" style="cursor:pointer">
+      <td><strong>${esc(x.title)}</strong>${x.overdue ? ' <span class="badge out">overdue</span>' : ''}<div class="sub" style="color:var(--muted);font-size:.75rem">${DOC_CAT_LABEL[x.category] || ''}${x.location ? ` · ${esc(x.location)}` : ''}${x.author ? ` · by ${esc(x.author)}` : ''}</div></td>
+      <td>${prog}</td>
+      <td class="num">${x.due_date ? docDate(x.due_date) : '—'}</td></tr>`;
+  }).join('');
+  $('view').innerHTML = `
+    <div class="overview-hero"><h2>Documents</h2><p>Author warnings, policy acknowledgments, notices and reviews — then assign them to staff to read &amp; sign. Signed copies are filed in each staffer's folder.</p></div>
+    <div class="row-between" style="margin:.2rem 0 .7rem;flex-wrap:wrap;gap:.5rem">
+      <div style="display:flex;gap:.35rem;flex-wrap:wrap">${pill('', 'All')}${pill('draft', 'Drafts')}${pill('sent', 'Sent')}${pill('archived', 'Archived')}</div>
+      <div style="display:flex;gap:.4rem">${canTmpl ? '<button class="btn sm ghost" id="docTmplMgr">📚 Templates</button>' : ''}<button class="btn" id="docNew">+ New document</button></div>
+    </div>
+    <div class="section"><div class="table-wrap"><table><thead><tr><th>Document</th><th>Status</th><th class="num">Due</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="3" class="empty">No documents yet. Tap “New document” to create one.</td></tr>'}</tbody></table></div></div>`;
+  $('view').querySelectorAll('[data-df]').forEach(b => b.onclick = () => { S.docFilter = b.dataset.df; renderDocList(); });
+  $('view').querySelectorAll('[data-open]').forEach(r => r.onclick = () => { S.docView = 'detail'; S.docDetailId = +r.dataset.open; renderDocsAuthor(); });
+  $('docNew').onclick = openTemplateChooser;
+  if ($('docTmplMgr')) $('docTmplMgr').onclick = renderTemplatesManager;
+}
+
+// New document: pick a template (grouped by category) or start blank.
+async function openTemplateChooser() {
+  let meta; try { meta = await loadDocMeta(); } catch (e) { toast(e.message, true); return; }
+  const host = $('modalHost');
+  const byCat = {};
+  (meta.templates || []).forEach(t => { (byCat[t.category] = byCat[t.category] || []).push(t); });
+  const cats = (meta.categories || []).map(c => c.key).filter(k => byCat[k]);
+  const list = cats.map(k => `<div style="margin:.4rem 0 .2rem;font-weight:700;color:var(--muted);font-size:.8rem;text-transform:uppercase;letter-spacing:.03em">${esc((meta.categoryLabels && meta.categoryLabels.en[k]) || k)}</div>`
+    + byCat[k].map(t => `<button class="btn ghost" data-tmpl="${t.id}" style="display:block;width:100%;text-align:left;margin:.15rem 0">${esc(t.title)}</button>`).join('')).join('');
+  host.innerHTML = `<div class="modal-bg"><div class="modal" style="max-width:560px">
+    <h3 style="margin:0 0 .3rem">New document</h3>
+    <p class="sub" style="color:var(--muted);margin:0 0 .5rem">Start from a template, or a blank document. You can edit everything before sending.</p>
+    <button class="btn" data-tmpl="0" style="width:100%;margin:.1rem 0 .5rem">✏️ Blank document</button>
+    <div style="max-height:50vh;overflow:auto">${list}</div>
+    <div class="actions"><button class="btn ghost" id="tcCancel">Cancel</button></div></div>`;
+  const close = () => host.innerHTML = '';
+  $('tcCancel').onclick = close;
+  host.querySelector('.modal-bg').onclick = (e) => { if (e.target.classList.contains('modal-bg')) close(); };
+  host.querySelectorAll('[data-tmpl]').forEach(b => b.onclick = () => { close(); startNewDoc(+b.dataset.tmpl || null); });
+}
+
+// Create a draft (optionally from a template) then open the editor.
+async function startNewDoc(templateId) {
+  try {
+    const r = await api('/hrdocs/documents', { method: 'POST', body: JSON.stringify({ template_id: templateId, title: templateId ? undefined : 'Untitled document' }) });
+    S.docView = 'edit'; S.docEditId = r.id; S.docEditKind = 'document'; renderDocsAuthor();
+  } catch (e) { toast(e.message, true); }
+}
+
+// Full-page editor for a document (and, in template mode, a template).
+async function renderDocEditor() {
+  const isTemplate = S.docEditKind === 'template';
+  let d, meta;
+  try { [meta, d] = await Promise.all([loadDocMeta(), api(`/hrdocs/${isTemplate ? 'templates' : 'documents'}/${S.docEditId}`)]); }
+  catch (e) { $('view').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const doc = isTemplate ? (d.templates ? d.templates.find(t => t.id === S.docEditId) : d) : d.document;
+  if (!doc) { $('view').innerHTML = '<div class="empty">Not found.</div>'; return; }
+  const sent = !isTemplate && doc.status === 'sent';
+  const body = doc.body || { en: { title: '', body: '' }, es: { title: '', body: '' }, vi: { title: '', body: '' } };
+  S._docDraft = { title: doc.title || '', category: doc.category, sign_mode: doc.sign_mode, enforcement: doc.enforcement || 'clockin', allow_response: !!doc.allow_response, due_date: doc.due_date || '', location_id: doc.location_id || '', primary_lang: doc.primary_lang || 'en', body: JSON.parse(JSON.stringify(body)) };
+  if (!S.docEditLang) S.docEditLang = S._docDraft.primary_lang;
+  const LANGLBL = { en: 'English', es: 'Español', vi: 'Tiếng Việt' };
+  const opt = (arr, cur, keyf, labf) => arr.map(o => `<option value="${keyf(o)}" ${String(keyf(o)) === String(cur) ? 'selected' : ''}>${esc(labf(o))}</option>`).join('');
+  const locOpts = `<option value="">— No specific location —</option>` + (S.locations || []).map(l => `<option value="${l.id}" ${String(l.id) === String(S._docDraft.location_id) ? 'selected' : ''}>${esc(l.name)}</option>`).join('');
+  $('view').innerHTML = `
+    <div class="row-between" style="align-items:center;margin-bottom:.5rem"><h2 style="margin:0">${isTemplate ? 'Edit template' : (sent ? 'Document' : 'Edit document')}</h2><button class="btn ghost sm" id="deBack">‹ Back</button></div>
+    ${sent ? '<div style="margin:.2rem 0 .6rem;padding:.5rem .7rem;border-radius:8px;background:var(--gold-soft,#fef3c7);color:var(--gold-strong,#92400e)">This document has been sent and is locked. Open it from the list to track signatures.</div>' : ''}
+    <div class="section" style="display:flex;flex-direction:column;gap:.6rem">
+      <div><label class="fl">Title</label><input id="deTitle" style="width:100%" value="${esc(S._docDraft.title)}" ${sent ? 'disabled' : ''} /></div>
+      <div style="display:flex;gap:.6rem;flex-wrap:wrap">
+        <div style="flex:1;min-width:160px"><label class="fl">Category</label><select id="deCat" ${sent ? 'disabled' : ''}>${opt(meta.categories, S._docDraft.category, o => o.key, o => o.label)}</select></div>
+        <div style="flex:1;min-width:160px"><label class="fl">Signing mode</label><select id="deMode" ${sent ? 'disabled' : ''}>${opt(meta.signModes, S._docDraft.sign_mode, o => o.key, o => o.label)}</select></div>
+      </div>
+      ${isTemplate ? '' : `<div style="display:flex;gap:.6rem;flex-wrap:wrap">
+        <div style="flex:1;min-width:160px"><label class="fl">Enforcement</label><select id="deEnf" ${sent ? 'disabled' : ''}>${opt(meta.enforcements, S._docDraft.enforcement, o => o.key, o => o.label)}</select></div>
+        <div style="flex:1;min-width:120px"><label class="fl">Due date (optional)</label><input id="deDue" type="date" value="${esc(S._docDraft.due_date)}" ${sent ? 'disabled' : ''} /></div>
+        <div style="flex:1;min-width:160px"><label class="fl">Location (optional)</label><select id="deLoc" ${sent ? 'disabled' : ''}>${locOpts}</select></div>
+      </div>`}
+      <label style="display:flex;gap:.5rem;align-items:center;cursor:pointer"><input type="checkbox" id="deResp" ${S._docDraft.allow_response ? 'checked' : ''} ${sent ? 'disabled' : ''} /> Allow the employee to add a written response</label>
+      <div>
+        <div class="row-between" style="align-items:center;flex-wrap:wrap;gap:.4rem">
+          <div class="seg">${['en', 'es', 'vi'].map(l => `<button class="seg-btn ${S.docEditLang === l ? 'active' : ''}" data-dlang="${l}">${LANGLBL[l]}${(body[l] && body[l].body && body[l].body.trim()) ? ' ✓' : ''}</button>`).join('')}</div>
+          ${sent ? '' : `<button class="btn sm ghost" id="deTranslate" title="Machine-draft the other languages from the primary — review before sending">🌐 Auto-translate from ${LANGLBL[S._docDraft.primary_lang]}</button>`}
+        </div>
+        <label class="fl" style="margin-top:.4rem">Heading (this language)</label><input id="deLTitle" style="width:100%" ${sent ? 'disabled' : ''} />
+        <label class="fl" style="margin-top:.4rem">Body (this language)</label><textarea id="deLBody" rows="12" style="width:100%;white-space:pre-wrap" ${sent ? 'disabled' : ''}></textarea>
+        <p class="sub" style="color:var(--muted);font-size:.78rem;margin:.3rem 0 0">Replace any [bracketed] hints with real details. Blank lines become paragraph breaks in the signed PDF.</p>
+      </div>
+      ${sent ? '' : `<div class="actions" style="justify-content:space-between;flex-wrap:wrap;gap:.4rem">
+        <div>${isTemplate ? '' : '<button class="btn ghost" id="deSaveDraft">Save draft</button>'}</div>
+        <div style="display:flex;gap:.4rem">${isTemplate ? '<button class="btn" id="deSaveTmpl">Save template</button>' : '<button class="btn" id="deAssign">Save &amp; assign →</button>'}</div>
+      </div>`}
+    </div>`;
+  const grab = () => {
+    S._docDraft.title = $('deTitle').value.trim();
+    S._docDraft.category = $('deCat').value; S._docDraft.sign_mode = $('deMode').value;
+    S._docDraft.allow_response = $('deResp').checked;
+    if ($('deEnf')) S._docDraft.enforcement = $('deEnf').value;
+    if ($('deDue')) S._docDraft.due_date = $('deDue').value;
+    if ($('deLoc')) S._docDraft.location_id = $('deLoc').value;
+  };
+  const loadLangFields = () => { const b = S._docDraft.body[S.docEditLang] || { title: '', body: '' }; $('deLTitle').value = b.title || ''; $('deLBody').value = b.body || ''; };
+  const stashLang = () => { S._docDraft.body[S.docEditLang] = { title: $('deLTitle').value, body: $('deLBody').value }; };
+  $('deBack').onclick = () => { S.docView = isTemplate ? 'tmpl' : 'list'; S.docEditLang = null; if (isTemplate) renderTemplatesManager(); else renderDocsAuthor(); };
+  if (!sent) {
+    $('view').querySelectorAll('[data-dlang]').forEach(b => b.onclick = () => { stashLang(); S.docEditLang = b.dataset.dlang; renderDocEditorLangTabs(); loadLangFields(); });
+    const saveBody = async (then) => { grab(); stashLang(); try { await api(`/hrdocs/${isTemplate ? 'templates' : 'documents'}/${S.docEditId}`, { method: 'PUT', body: JSON.stringify(S._docDraft) }); if (then) then(); } catch (e) { toast(e.message, true); } };
+    if ($('deSaveDraft')) $('deSaveDraft').onclick = () => saveBody(() => { toast('Draft saved'); S.docView = 'list'; renderDocsAuthor(); });
+    if ($('deSaveTmpl')) $('deSaveTmpl').onclick = () => saveBody(() => { toast('Template saved'); S.docView = 'tmpl'; renderTemplatesManager(); });
+    if ($('deAssign')) $('deAssign').onclick = () => saveBody(() => { S.docView = 'detail'; S.docDetailId = S.docEditId; openAssignPicker(S.docEditId, true); });
+    if ($('deTranslate')) $('deTranslate').onclick = async () => {
+      grab(); stashLang();
+      $('deTranslate').disabled = true; $('deTranslate').textContent = 'Translating…';
+      try {
+        await api(`/hrdocs/${isTemplate ? 'templates' : 'documents'}/${S.docEditId}`, { method: 'PUT', body: JSON.stringify(S._docDraft) });
+        const r = await api(`/hrdocs/documents/${S.docEditId}/translate`, { method: 'POST', body: JSON.stringify({ from: S._docDraft.primary_lang }) });
+        S._docDraft.body = r.body; loadLangFields(); renderDocEditorLangTabs();
+        toast(r.partial ? 'Drafted — some parts need review' : 'Translated — please review before sending');
+      } catch (e) { toast(e.message, true); }
+      finally { $('deTranslate').disabled = false; $('deTranslate').textContent = `🌐 Auto-translate from ${LANGLBL[S._docDraft.primary_lang]}`; }
+    };
+  }
+  loadLangFields();
+}
+// Re-render just the language-tab ✓ markers after edits/translation.
+function renderDocEditorLangTabs() {
+  const LANGLBL = { en: 'English', es: 'Español', vi: 'Tiếng Việt' };
+  const seg = $('view') && $('view').querySelector('.seg'); if (!seg) return;
+  seg.innerHTML = ['en', 'es', 'vi'].map(l => { const b = S._docDraft.body[l]; return `<button class="seg-btn ${S.docEditLang === l ? 'active' : ''}" data-dlang="${l}">${LANGLBL[l]}${(b && b.body && b.body.trim()) ? ' ✓' : ''}</button>`; }).join('');
+  seg.querySelectorAll('[data-dlang]').forEach(b => b.onclick = () => { S._docDraft.body[S.docEditLang] = { title: $('deLTitle').value, body: $('deLBody').value }; S.docEditLang = b.dataset.dlang; renderDocEditorLangTabs(); const bb = S._docDraft.body[S.docEditLang] || { title: '', body: '' }; $('deLTitle').value = bb.title || ''; $('deLBody').value = bb.body || ''; });
+}
+
+// Document detail — settings, per-staff signing status, and actions.
+async function renderDocDetail(id) {
+  let d; try { d = await api(`/hrdocs/documents/${id}`); } catch (e) { $('view').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const doc = d.document, c = doc.counts || {};
+  const chosen = (doc.body[doc.primary_lang] && doc.body[doc.primary_lang].body) || '';
+  const SIGN_LBL = { view: 'View only', receipt: 'Acknowledge receipt', agree: 'Agree to terms' };
+  const ENF_LBL = { block: 'Required first (hard gate)', clockin: 'Prompt at clock-in', reminder: 'Reminder only' };
+  const arows = (d.assignments || []).map(a => `<tr>
+      <td><strong>${esc(a.name)}</strong> <span class="mono" style="color:var(--muted);font-size:.72rem">${esc(a.employee_code || '')}</span>${a.location ? `<div class="sub" style="color:var(--muted);font-size:.72rem">${esc(a.location)}</div>` : ''}</td>
+      <td>${DOC_STATUS_BADGE[a.status] || esc(a.status)}${a.signed_at ? `<div class="sub" style="color:var(--muted);font-size:.72rem">${docDate(a.signed_at)}</div>` : ''}</td>
+      <td>${a.response_text ? `💬 ${esc(a.response_text)}` : (a.decline_reason ? `<span style="color:var(--danger,#b91c1c)">✖ ${esc(a.decline_reason)}</span>` : (a.witness_note ? `📝 ${esc(a.witness_note)}` : '—'))}</td>
+      <td style="white-space:nowrap">${a.document_pdf_id ? `<button class="btn sm ghost" data-apdf="${a.id}">PDF</button>` : ''}${a.status !== 'signed' ? `<button class="btn sm ghost" data-witness="${a.id}" title="Record an in-person note (e.g. presented, refused to sign)">📝</button>` : ''}</td></tr>`).join('');
+  $('view').innerHTML = `
+    <div class="row-between" style="align-items:center;margin-bottom:.4rem"><h2 style="margin:0">${esc(doc.title)}</h2><button class="btn ghost sm" id="ddBack">‹ Back</button></div>
+    <div class="sub" style="color:var(--muted);margin:0 0 .6rem">${DOC_CAT_LABEL[doc.category] || ''} · ${SIGN_LBL[doc.sign_mode] || doc.sign_mode} · ${ENF_LBL[doc.enforcement] || doc.enforcement}${doc.allow_response ? ' · response allowed' : ''}${doc.due_date ? ` · due ${docDate(doc.due_date)}` : ''} · <span class="badge ${doc.status === 'sent' ? 'ok' : 'gray'}">${doc.status}</span></div>
+    <div class="section" style="margin-bottom:.7rem"><div style="white-space:pre-wrap;max-height:230px;overflow:auto;border:1px solid var(--line,#e5e7eb);border-radius:10px;padding:.7rem .9rem;background:var(--card,#fff)">${esc(chosen)}</div>
+      <div class="sub" style="color:var(--muted);font-size:.78rem;margin-top:.3rem">Languages on file: ${(doc.filled_langs || []).map(l => ({ en: 'English', es: 'Spanish', vi: 'Vietnamese' }[l] || l)).join(', ') || '—'}</div></div>
+    <div class="row-between" style="flex-wrap:wrap;gap:.4rem;margin-bottom:.5rem">
+      <div class="sub">${c.signed || 0} signed · ${c.pending + c.viewed || 0} pending${c.declined ? ` · ${c.declined} declined` : ''} of ${c.assigned || 0}</div>
+      <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+        ${doc.status === 'draft' ? `<button class="btn ghost sm" id="ddEdit">Edit</button>` : ''}
+        <button class="btn sm" id="ddAssign">+ Assign staff</button>
+        ${(c.pending + c.viewed) > 0 ? `<button class="btn ghost sm" id="ddRemind">🔔 Remind pending</button>` : ''}
+        ${doc.status !== 'archived' ? `<button class="btn ghost sm" id="ddArchive">Archive</button>` : ''}
+      </div></div>
+    <div class="section"><div class="table-wrap"><table><thead><tr><th>Staff</th><th>Status</th><th>Response / note</th><th></th></tr></thead>
+      <tbody>${arows || '<tr><td colspan="4" class="empty">Not assigned to anyone yet.</td></tr>'}</tbody></table></div></div>`;
+  $('ddBack').onclick = () => { S.docView = 'list'; S.docDetailId = null; renderDocsAuthor(); };
+  if ($('ddEdit')) $('ddEdit').onclick = () => { S.docView = 'edit'; S.docEditId = id; S.docEditKind = 'document'; S.docEditLang = null; renderDocsAuthor(); };
+  $('ddAssign').onclick = () => openAssignPicker(id, false);
+  if ($('ddRemind')) $('ddRemind').onclick = async () => { try { const r = await api(`/hrdocs/documents/${id}/remind`, { method: 'POST' }); toast(`Reminded ${r.reminded}`); } catch (e) { toast(e.message, true); } };
+  if ($('ddArchive')) $('ddArchive').onclick = async () => { if (!confirm('Archive this document? Staff will no longer see it.')) return; try { await api(`/hrdocs/documents/${id}/archive`, { method: 'POST' }); toast('Archived'); S.docView = 'list'; renderDocsAuthor(); } catch (e) { toast(e.message, true); } };
+  $('view').querySelectorAll('[data-apdf]').forEach(b => b.onclick = async () => {
+    try { const res = await fetch(`/api/hrdocs/documents/${id}/assignment/${b.dataset.apdf}/pdf`, { headers: { Authorization: 'Bearer ' + S.token } }); if (!res.ok) throw new Error('No signed copy.'); const url = URL.createObjectURL(await res.blob()); window.open(url, '_blank'); setTimeout(() => URL.revokeObjectURL(url), 60000); } catch (e) { toast(e.message, true); }
+  });
+  $('view').querySelectorAll('[data-witness]').forEach(b => b.onclick = async () => {
+    const note = prompt('Record a note for this staffer (e.g. "Presented in person on 12/4; employee declined to sign").'); if (note === null) return;
+    const mark = confirm('Also mark this as declined/refused?');
+    try { await api(`/hrdocs/documents/${id}/assignment/${b.dataset.witness}/witness`, { method: 'POST', body: JSON.stringify({ note, mark_declined: mark }) }); toast('Noted'); renderDocDetail(id); } catch (e) { toast(e.message, true); }
+  });
+}
+
+// Pick staff to assign a document to (grouped by location), then send.
+async function openAssignPicker(docId, afterCreate) {
+  let staff; try { staff = await api('/staff'); } catch (e) { toast(e.message, true); return; }
+  staff = (staff || []).filter(s => s.is_active).sort((a, b) => (a.location_name || '').localeCompare(b.location_name || '') || (a.name || '').localeCompare(b.name || ''));
+  const host = $('modalHost');
+  const byLoc = {}; staff.forEach(s => { (byLoc[s.location_name || 'Unassigned'] = byLoc[s.location_name || 'Unassigned'] || []).push(s); });
+  const groups = Object.keys(byLoc).sort().map(loc => `<div style="margin:.4rem 0 .15rem;font-weight:700;color:var(--muted);font-size:.78rem">${esc(loc)} <a href="#" data-locall="${esc(loc)}" style="font-weight:500;font-size:.75rem">select all</a></div>`
+    + byLoc[loc].map(s => `<label style="display:flex;gap:.5rem;align-items:center;padding:.2rem 0;cursor:pointer"><input type="checkbox" class="asgChk" value="${s.id}" data-loc="${esc(loc)}" /> ${esc(s.name)} <span class="mono" style="color:var(--muted);font-size:.72rem">${esc(s.job_title || roleLabel(s.role))}</span></label>`).join('')).join('');
+  host.innerHTML = `<div class="modal-bg"><div class="modal" style="max-width:560px">
+    <h3 style="margin:0 0 .3rem">Assign &amp; send</h3>
+    <p class="sub" style="color:var(--muted);margin:0 0 .4rem">Choose who must review and sign this document. They'll be notified${afterCreate ? ', and the document will be locked from further edits' : ''}.</p>
+    <input id="asgSearch" placeholder="Search name…" style="width:100%;margin-bottom:.4rem" />
+    <div class="err" id="asgErr"></div>
+    <div id="asgList" style="max-height:46vh;overflow:auto">${groups || '<p class="empty">No staff available.</p>'}</div>
+    <div class="actions" style="justify-content:space-between"><span class="sub" id="asgCount">0 selected</span><div style="display:flex;gap:.4rem"><button class="btn ghost" id="asgCancel">Cancel</button><button class="btn" id="asgSend" disabled>Send</button></div></div>
+  </div></div>`;
+  const close = () => { host.innerHTML = ''; };
+  const chks = () => [...host.querySelectorAll('.asgChk')];
+  const sel = () => chks().filter(c => c.checked).map(c => +c.value);
+  const sync = () => { const n = sel().length; $('asgCount').textContent = `${n} selected`; $('asgSend').disabled = !n; };
+  host.querySelectorAll('.asgChk').forEach(c => c.onchange = sync);
+  host.querySelectorAll('[data-locall]').forEach(a => a.onclick = (e) => { e.preventDefault(); const loc = a.dataset.locall; chks().filter(c => c.dataset.loc === loc).forEach(c => c.checked = true); sync(); });
+  $('asgSearch').oninput = () => { const q = $('asgSearch').value.toLowerCase(); host.querySelectorAll('#asgList label').forEach(l => { l.style.display = l.textContent.toLowerCase().includes(q) ? '' : 'none'; }); };
+  $('asgCancel').onclick = () => { close(); if (afterCreate) { S.docView = 'detail'; S.docDetailId = docId; renderDocsAuthor(); } };
+  host.querySelector('.modal-bg').onclick = (e) => { if (e.target.classList.contains('modal-bg')) $('asgCancel').onclick(); };
+  $('asgSend').onclick = async () => {
+    $('asgSend').disabled = true;
+    try { const r = await api(`/hrdocs/documents/${docId}/assign`, { method: 'POST', body: JSON.stringify({ user_ids: sel() }) }); close(); toast(`Sent to ${r.added} staff ✓`); S.docView = 'detail'; S.docDetailId = docId; renderDocsAuthor(); }
+    catch (e) { $('asgErr').textContent = e.message; $('asgSend').disabled = false; }
+  };
+}
+
+// Template library manager (org-admins): add / edit / remove templates.
+async function renderTemplatesManager() {
+  S.docView = 'tmpl';
+  let d; try { d = await api('/hrdocs/templates'); } catch (e) { $('view').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const byCat = {}; (d.templates || []).forEach(t => { (byCat[t.category] = byCat[t.category] || []).push(t); });
+  const sections = Object.keys(byCat).sort().map(cat => `<h3 style="margin:.8rem 0 .3rem;font-size:1rem">${DOC_CAT_LABEL[cat] || cat}</h3>`
+    + `<div class="section">${byCat[cat].map(t => `<div class="row-between" style="padding:.4rem .2rem;border-bottom:1px solid var(--line,#eee)"><div><strong>${esc(t.title)}</strong> ${t.builtin ? '<span class="badge gray" style="font-size:.6rem">built-in</span>' : '<span class="badge blue" style="font-size:.6rem">custom</span>'}</div><div style="display:flex;gap:.3rem"><button class="btn sm ghost" data-tedit="${t.id}">Edit</button><button class="btn sm ghost" data-tdel="${t.id}" style="color:var(--danger,#b91c1c)">${t.builtin ? 'Hide' : 'Delete'}</button></div></div>`).join('')}</div>`).join('');
+  $('view').innerHTML = `
+    <div class="row-between" style="align-items:center;margin-bottom:.4rem"><h2 style="margin:0">Document templates</h2><div style="display:flex;gap:.4rem"><button class="btn sm" id="tmNew">+ New template</button><button class="btn ghost sm" id="tmBack">‹ Back</button></div></div>
+    <p class="sub" style="color:var(--muted);margin:0 0 .4rem">Reusable starting points authors can pick when creating a document. Editing a template doesn't change documents already sent.</p>
+    ${sections || '<p class="empty">No templates.</p>'}`;
+  $('tmBack').onclick = () => { S.docView = 'list'; renderDocsAuthor(); };
+  $('tmNew').onclick = async () => { try { const r = await api('/hrdocs/templates', { method: 'POST', body: JSON.stringify({ title: 'New template', category: 'general', sign_mode: 'receipt', body: { en: { title: 'New template', body: '' }, es: { title: '', body: '' }, vi: { title: '', body: '' } } }) }); S.docView = 'edit'; S.docEditId = r.id; S.docEditKind = 'template'; S.docEditLang = 'en'; renderDocsAuthor(); } catch (e) { toast(e.message, true); } };
+  $('view').querySelectorAll('[data-tedit]').forEach(b => b.onclick = () => { S.docView = 'edit'; S.docEditId = +b.dataset.tedit; S.docEditKind = 'template'; S.docEditLang = null; renderDocsAuthor(); });
+  $('view').querySelectorAll('[data-tdel]').forEach(b => b.onclick = async () => { if (!confirm('Remove this template?')) return; try { await api(`/hrdocs/templates/${b.dataset.tdel}`, { method: 'DELETE' }); toast('Removed'); renderTemplatesManager(); } catch (e) { toast(e.message, true); } });
+}
+
 // ── Performance / attendance history for a location (manager review) ──────────
 async function renderLocPerformance(loc) {
   const days = S.perfDays || 90;
@@ -6867,7 +7254,7 @@ async function renderCosting() {
 }
 
 // ── Reports module (horizontal tabs) ───────────────────────────────────────
-const REPORT_TABS = [['inventory', 'Items'], ['sales', 'Sales'], ['analytics', 'Analytics'], ['timesheets', 'Timesheets'], ['shiftdetail', 'Shift Detail'], ['payments', 'Payments'], ['attendance', 'Attendance'], ['noshows', 'No-shows'], ['alerts', 'Alerts Log'], ['breaks', 'Breaks'], ['conflicts', 'Conflicts'], ['hoursack', 'Acknowledgments'], ['waitlist', 'Waitlist']];
+const REPORT_TABS = [['inventory', 'Items'], ['sales', 'Sales'], ['analytics', 'Analytics'], ['timesheets', 'Timesheets'], ['shiftdetail', 'Shift Detail'], ['payments', 'Payments'], ['attendance', 'Attendance'], ['noshows', 'No-shows'], ['alerts', 'Alerts Log'], ['breaks', 'Breaks'], ['conflicts', 'Conflicts'], ['hoursack', 'Acknowledgments'], ['documents', 'Documents'], ['waitlist', 'Waitlist']];
 const reportFilter = { loc: '', start: daysAgoISO(29), end: daysAgoISO(0) };
 function daysAgoISO(n) { return new Date(Date.now() - n * 86400000).toISOString().slice(0, 10); }
 
@@ -6879,7 +7266,7 @@ function renderReportTabs() {
 }
 function renderReportModule() {
   $('view').innerHTML = '<div class="empty">Loading…</div>';
-  ({ inventory: renderRepItems, sales: renderRepSales, analytics: renderRepAnalytics, timesheets: renderRepTimesheets, shiftdetail: renderRepShiftDetail, payments: renderRepPayments, attendance: renderRepAttendance, noshows: renderRepNoShows, alerts: renderRepAlerts, breaks: renderRepBreaks, conflicts: renderRepConflicts, hoursack: renderRepAck, waitlist: renderRepWaitlist }[S.reportTab])();
+  ({ inventory: renderRepItems, sales: renderRepSales, analytics: renderRepAnalytics, timesheets: renderRepTimesheets, shiftdetail: renderRepShiftDetail, payments: renderRepPayments, attendance: renderRepAttendance, noshows: renderRepNoShows, alerts: renderRepAlerts, breaks: renderRepBreaks, conflicts: renderRepConflicts, hoursack: renderRepAck, documents: renderRepDocuments, waitlist: renderRepWaitlist }[S.reportTab])();
 }
 const shortLoc = (s) => (s || '').replace('Pho Ha Noi — ', '');
 // Public full-screen Shift Board TV URL for a location (slug derived from its name,
@@ -7338,6 +7725,30 @@ async function renderRepAck() {
   $('akCsv').onclick = () => exportHoursAck(d, locName, 'csv');
   $('akXls').onclick = () => exportHoursAck(d, locName, 'xls');
   $('view').querySelectorAll('[data-akf]').forEach(b => b.onclick = () => { S.ackFilter = b.dataset.akf; renderRepAck(); });
+}
+
+// ── Reports → Documents: signing status across authored HR documents ──────────
+async function renderRepDocuments() {
+  let d; try { d = await api('/hrdocs/report'); } catch (e) { $('view').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const docs = d.documents || [];
+  const tot = docs.reduce((a, x) => { const c = x.counts || {}; a.assigned += c.assigned || 0; a.signed += c.signed || 0; a.pending += (c.pending || 0) + (c.viewed || 0); a.declined += c.declined || 0; return a; }, { assigned: 0, signed: 0, pending: 0, declined: 0 });
+  const overdue = docs.filter(x => x.overdue).length;
+  const rows = docs.map(x => { const c = x.counts || {};
+    return `<tr data-rdoc="${x.id}" style="cursor:pointer"><td><strong>${esc(x.title)}</strong>${x.overdue ? ' <span class="badge out">overdue</span>' : ''}<div class="sub" style="color:var(--muted);font-size:.72rem">${x.location ? esc(x.location) + ' · ' : ''}${x.author ? 'by ' + esc(x.author) : ''}</div></td>
+      <td>${DOC_CAT_LABEL[x.category] || ''}</td><td class="num">${c.signed || 0}/${c.assigned || 0}</td><td class="num">${(c.pending || 0) + (c.viewed || 0) || '—'}</td><td class="num">${c.declined || '—'}</td><td class="num">${x.due_date ? docDate(x.due_date) : '—'}</td></tr>`;
+  }).join('');
+  $('view').innerHTML = `
+    <p class="sub" style="margin:.1rem 0 .7rem;color:var(--muted)">Signing status of documents you've sent (warnings, policy acknowledgments, notices, reviews). Tap a row to open it and see per-staff detail or retrieve a signed copy.</p>
+    <div class="kpis">
+      <div class="card"><div class="label">Assigned</div><div class="value">${tot.assigned}</div></div>
+      <div class="card"><div class="label">Signed</div><div class="value" style="color:var(--ok,#16a34a)">${tot.signed}</div></div>
+      <div class="card"><div class="label">Pending</div><div class="value ${tot.pending ? 'warn' : ''}">${tot.pending}</div></div>
+      <div class="card"><div class="label">Declined</div><div class="value ${tot.declined ? 'warn' : ''}">${tot.declined}</div></div>
+      ${overdue ? `<div class="card"><div class="label">Overdue</div><div class="value warn">${overdue}</div></div>` : ''}
+    </div>
+    <div class="section"><div class="table-wrap"><table><thead><tr><th>Document</th><th>Category</th><th class="num">Signed</th><th class="num">Pending</th><th class="num">Declined</th><th class="num">Due</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="6" class="empty">No documents sent yet. Create one in the 📝 Documents section.</td></tr>'}</tbody></table></div></div>`;
+  $('view').querySelectorAll('[data-rdoc]').forEach(r => r.onclick = () => { S.section = 'documents'; S.docView = 'detail'; S.docDetailId = +r.dataset.rdoc; setActiveNav('documents'); $('pageTitle').textContent = 'Documents'; $('tabs').classList.add('hidden'); renderDocsAuthor(); });
 }
 
 // ── Schedule conflicts: staff double-booked across locations (today forward) ──
