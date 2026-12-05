@@ -6975,6 +6975,7 @@ async function renderRepTimesheets() {
       <button class="btn ghost" id="tsXls" ${d.by_staff.length ? '' : 'disabled'}>⬇ Excel</button>
       <button class="btn ghost" id="tsGsheet" ${d.by_staff.length ? '' : 'disabled'} title="Download a CSV that imports cleanly into Google Sheets — in Sheets: File → Import → Upload">⬇ Google Sheets</button>
       ${d.gsheet ? `<button class="btn" id="tsGlive" ${d.by_staff.length ? '' : 'disabled'} title="Create a live Google Sheet and open its shareable link">🔗 Create Sheet</button>` : ''}
+      <button class="btn" id="tsPrint" ${d.by_staff.length ? '' : 'disabled'} title="One printable timesheet per staff member — day-by-day hours across every location, with a signature line to review. Opens a print-ready page.">🖨 Individual printouts</button>
       <span class="sub" style="color:var(--muted);align-self:center">${esc(locName)} · ${esc(d.start)} → ${esc(d.end)}</span>
     </div>
     ${d.by_staff.length ? (d.gsheet
@@ -7012,6 +7013,143 @@ async function renderRepTimesheets() {
     b.disabled = false; b.textContent = old;
   };
   $('view').querySelectorAll('[data-tsphoto]').forEach(b => b.onclick = () => openStaffPunchPhotos(b.dataset.tsphoto, b.dataset.name, d.start, d.end));
+  if ($('tsPrint')) $('tsPrint').onclick = () => printIndividualTimesheets(locName);
+}
+
+// Open a print-ready page with ONE timesheet per staff member (page-break between people), for a
+// manager to print and hand each staffer to review & sign. Day-by-day clock in/out + hours with the
+// California reg/OT/DT split and gross, covering EVERY location the person worked. Pulls per-day
+// detail from the server (the main report only has per-staff totals).
+async function printIndividualTimesheets(locName) {
+  const btn = $('tsPrint'); const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Building…'; }
+  let d;
+  try { d = await api('/reports/timesheets/detail' + reportQuery(true)); }
+  catch (e) { toast(e.message || 'Could not build the printouts.', true); if (btn) { btn.disabled = false; btn.textContent = old; } return; }
+  if (btn) { btn.disabled = false; btn.textContent = old; }
+  if (!d.staff || !d.staff.length) { toast('No clocked hours in this range to print.', true); return; }
+
+  const nf = (n) => (Math.round((n || 0) * 100) / 100).toFixed(2);
+  const money = (n) => '$' + (Math.round((n || 0) * 100) / 100).toFixed(2);
+  const esc2 = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const genAt = new Date(d.generated_at || Date.now()).toLocaleString();
+  const r = d.ot_rule || { ot_after_h: 8, dt_after_h: 12, ot_mult: 1.5, dt_mult: 2 };
+
+  const page = (s) => {
+    const t = s.totals;
+    const multiLoc = (s.locations || []).length > 1;
+    const dayRows = s.days.map(day => {
+      // One row per clocked entry; the date/day/totals show on the first row of each day (rowspan).
+      return day.entries.map((e, i) => {
+        const first = i === 0;
+        const rs = day.entries.length;
+        return `<tr>
+          ${first ? `<td rowspan="${rs}" class="dt">${esc2(day.date)}</td><td rowspan="${rs}" class="dw">${esc2(day.dow)}</td>` : ''}
+          <td class="loc">${esc2(e.location)}</td>
+          <td class="n">${esc2(e.in)}</td><td class="n">${esc2(e.out)}</td>
+          <td class="n">${e.break_min ? e.break_min + (e.break_over ? ` <span class="over">(+${e.break_over})</span>` : '') : '—'}</td>
+          ${first ? `<td rowspan="${rs}" class="n b">${nf(day.hours)}</td>
+            <td rowspan="${rs}" class="n">${day.reg_hours ? nf(day.reg_hours) : '—'}</td>
+            <td rowspan="${rs}" class="n ${day.ot_hours ? 'warn' : ''}">${day.ot_hours ? nf(day.ot_hours) : '—'}</td>
+            <td rowspan="${rs}" class="n ${day.dt_hours ? 'warn' : ''}">${day.dt_hours ? nf(day.dt_hours) : '—'}</td>
+            <td rowspan="${rs}" class="n">${s.hourly_rate ? money(day.gross) : '—'}</td>` : ''}
+        </tr>`;
+      }).join('');
+    }).join('');
+    return `<section class="sheet">
+      <header>
+        <div class="co"><div class="brand">Phở Hà Nội</div><div class="doc">Individual Timesheet</div></div>
+        <div class="period"><div>Pay period</div><strong>${esc2(d.start)} → ${esc2(d.end)}</strong></div>
+      </header>
+      <div class="who">
+        <div><span class="k">Staff</span><span class="v">${esc2(s.name)}</span></div>
+        <div><span class="k">Employee code</span><span class="v">${esc2(s.employee_code || '—')}</span></div>
+        <div><span class="k">Role</span><span class="v">${esc2(s.role_label || '—')}</span></div>
+        <div><span class="k">Location${multiLoc ? 's' : ''}</span><span class="v">${esc2((s.locations || []).join(', ') || '—')}</span></div>
+        <div><span class="k">Hourly rate</span><span class="v">${s.hourly_rate ? money(s.hourly_rate) + '/hr' : 'not set'}</span></div>
+      </div>
+      <table class="days">
+        <thead><tr>
+          <th>Date</th><th>Day</th><th>Location</th><th class="n">In</th><th class="n">Out</th>
+          <th class="n">Break min</th><th class="n">Hours</th><th class="n">Reg</th><th class="n">OT</th><th class="n">DT</th><th class="n">Gross</th>
+        </tr></thead>
+        <tbody>${dayRows}</tbody>
+        <tfoot><tr>
+          <td colspan="6" class="tot">TOTAL · ${t.days} day${t.days === 1 ? '' : 's'}${t.break_min ? ` · ${t.break_min} break min${t.break_over ? ` (${t.break_over} over)` : ''}` : ''}</td>
+          <td class="n b">${nf(t.hours)}</td><td class="n">${nf(t.reg_hours)}</td>
+          <td class="n ${t.ot_hours ? 'warn' : ''}">${nf(t.ot_hours)}</td><td class="n ${t.dt_hours ? 'warn' : ''}">${nf(t.dt_hours)}</td>
+          <td class="n b">${s.hourly_rate ? money(t.gross) : '—'}</td>
+        </tr></tfoot>
+      </table>
+      <div class="summary">
+        <div class="box"><div class="bl">Total hours</div><div class="bv">${nf(t.hours)}</div></div>
+        <div class="box"><div class="bl">Regular</div><div class="bv">${nf(t.reg_hours)}</div></div>
+        <div class="box"><div class="bl">Overtime (1.5×)</div><div class="bv ${t.ot_hours ? 'warn' : ''}">${nf(t.ot_hours)}</div></div>
+        <div class="box"><div class="bl">Double-time (2×)</div><div class="bv ${t.dt_hours ? 'warn' : ''}">${nf(t.dt_hours)}</div></div>
+        <div class="box grand"><div class="bl">Gross pay</div><div class="bv">${s.hourly_rate ? money(t.gross) : '—'}</div></div>
+      </div>
+      <div class="sign">
+        <div class="line"><span></span><label>Employee signature</label></div>
+        <div class="line date"><span></span><label>Date</label></div>
+        <div class="line"><span></span><label>Manager signature</label></div>
+        <div class="line date"><span></span><label>Date</label></div>
+      </div>
+      <p class="rev">I have reviewed the hours above and confirm they are accurate${s.hourly_rate ? '' : ' (hourly rate not on file — gross pay to be calculated by payroll)'}.</p>
+      <footer>Overtime: California daily — first ${r.ot_after_h}h/day regular, ${r.ot_after_h}–${r.dt_after_h}h band at ${r.ot_mult}× (OT), past ${r.dt_after_h}h at ${r.dt_mult}× (DT). Completed shifts only. Generated ${esc2(genAt)}.</footer>
+    </section>`;
+  };
+
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Individual timesheets · ${esc2(d.start)} to ${esc2(d.end)}</title>
+    <style>
+      *{box-sizing:border-box} html,body{margin:0}
+      body{font:13px/1.45 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#111;background:#f3f4f6;padding:16px}
+      .bar{max-width:760px;margin:0 auto 14px;display:flex;gap:10px;align-items:center;justify-content:space-between}
+      .bar h1{font-size:15px;margin:0;font-weight:600}
+      .bar .n{color:#555;font-size:12px}
+      .bar button{font:inherit;font-weight:600;padding:8px 16px;border:0;border-radius:8px;background:#b91c1c;color:#fff;cursor:pointer}
+      .sheet{max-width:760px;margin:0 auto 16px;background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:26px 30px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+      header{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #b91c1c;padding-bottom:10px;margin-bottom:12px}
+      .brand{font-size:19px;font-weight:700;color:#b91c1c} .doc{font-size:12px;color:#666;letter-spacing:.04em;text-transform:uppercase}
+      .period{text-align:right;font-size:12px;color:#666} .period strong{display:block;color:#111;font-size:13px}
+      .who{display:flex;flex-wrap:wrap;gap:6px 26px;margin-bottom:14px}
+      .who .k{display:block;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:#888} .who .v{font-weight:600}
+      table.days{width:100%;border-collapse:collapse;font-size:12px}
+      table.days th{text-align:left;background:#f9fafb;border-bottom:1.5px solid #d1d5db;padding:6px 7px;font-size:10.5px;text-transform:uppercase;letter-spacing:.03em;color:#555}
+      table.days td{padding:5px 7px;border-bottom:1px solid #eee;vertical-align:top}
+      table.days .n{text-align:right;white-space:nowrap} table.days th.n{text-align:right}
+      table.days .dt{font-weight:600;white-space:nowrap} table.days .dw{color:#888} table.days .loc{color:#444}
+      table.days .b{font-weight:700} .warn{color:#b45309} .over{color:#b45309;font-size:11px}
+      table.days tfoot td{border-top:2px solid #d1d5db;border-bottom:0;padding-top:7px;font-weight:600}
+      table.days tfoot .tot{color:#555}
+      .summary{display:flex;gap:8px;margin:16px 0 4px;flex-wrap:wrap}
+      .summary .box{flex:1;min-width:92px;border:1px solid #e5e7eb;border-radius:8px;padding:8px 10px}
+      .summary .bl{font-size:10px;text-transform:uppercase;letter-spacing:.03em;color:#888} .summary .bv{font-size:17px;font-weight:700}
+      .summary .grand{background:#fef2f2;border-color:#fca5a5} .summary .grand .bv{color:#b91c1c}
+      .sign{display:flex;gap:26px;margin-top:26px}
+      .sign .line{flex:1} .sign .line.date{flex:0 0 150px} .sign .line span{display:block;border-bottom:1px solid #333;height:34px}
+      .sign .line label{display:block;font-size:10.5px;color:#666;margin-top:4px}
+      .rev{font-size:11px;color:#555;margin:14px 0 0}
+      footer{margin-top:14px;padding-top:9px;border-top:1px solid #eee;font-size:10px;color:#999}
+      @media print{
+        body{background:#fff;padding:0} .bar{display:none}
+        .sheet{max-width:none;margin:0;border:0;border-radius:0;box-shadow:none;padding:14mm 14mm 10mm;page-break-after:always}
+        .sheet:last-child{page-break-after:auto}
+        .warn{color:#b45309 !important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+        .summary .grand{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+      }
+      @page{size:letter;margin:0}
+    </style></head>
+    <body>
+      <div class="bar"><h1>Individual timesheets — ${esc2(locName)}</h1><span class="n">${d.staff.length} staff · ${esc2(d.start)} → ${esc2(d.end)}</span><button onclick="window.print()">🖨 Print / Save as PDF</button></div>
+      ${d.staff.map(page).join('')}
+    </body></html>`;
+
+  const w = window.open('', '_blank');
+  if (!w) { toast('Pop-up blocked — allow pop-ups for this site to open the printouts.', true); return; }
+  w.document.open(); w.document.write(html); w.document.close();
+  try { w.focus(); } catch { /* noop */ }
+  // Give the new document a moment to lay out before invoking the print dialog.
+  setTimeout(() => { try { w.print(); } catch { /* user can use the Print button */ } }, 450);
 }
 
 // Modal: a staff member's clock-in/out photos over the report's date range.

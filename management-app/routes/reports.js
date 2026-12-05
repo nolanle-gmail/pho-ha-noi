@@ -223,6 +223,96 @@ router.post('/timesheets/gsheet', requireRole(ROLES.REPORTS), async (req, res) =
   }
 });
 
+// Per-staff, per-day timesheet DETAIL — the data behind the individual printouts a manager
+// hands each staffer to review and sign. One block per person: every clocked day in range with
+// clock in/out, break minutes, worked hours and the California daily reg/OT/DT split + gross.
+//
+// Multi-location: a person's sheet covers ALL the locations they worked (so their totals are
+// complete), even when the manager filtered the report to one store — that filter only decides
+// WHICH people appear (those who worked the selected store). A location-scoped manager who can't
+// see other stores still only gets their own location's hours (permission boundary preserved).
+router.get('/timesheets/detail', requireRole(ROLES.REPORTS), (req, res) => {
+  const canSeeAll = userSeesAll(req);
+  const { locId } = scope(req);
+  const { start, end } = dateRange(req);
+
+  // Which staff to print: everyone who clocked completed time at the scoped location (or
+  // everyone, when no location is selected and the viewer sees all locations).
+  let userIds = null;
+  if (locId) {
+    userIds = db.prepare(`SELECT DISTINCT user_id FROM time_entries
+      WHERE work_date>=? AND work_date<=? AND worked_minutes IS NOT NULL AND location_id=?`).all(start, end, locId).map(r => r.user_id);
+    if (!userIds.length) return res.json({ start, end, location_id: Number(locId), generated_at: new Date().toISOString(), ot_rule: { ot_after_h: 8, dt_after_h: 12, ot_mult: TS_OT_MULT, dt_mult: TS_DT_MULT }, staff: [] });
+  }
+
+  const conds = ['t.work_date>=?', 't.work_date<=?', 't.worked_minutes IS NOT NULL'], args = [start, end];
+  if (!canSeeAll) { conds.push('t.location_id=?'); args.push(req.user.location_id); } // scoped manager: own store only
+  if (userIds) { conds.push(`t.user_id IN (${userIds.map(() => '?').join(',')})`); args.push(...userIds); }
+  const rows = db.prepare(`SELECT t.user_id, t.work_date, t.clock_in, t.clock_out, t.worked_minutes, t.location_id,
+      (SELECT COALESCE(SUM(b.minutes),0) FROM time_entry_breaks b WHERE b.time_entry_id=t.id AND b.break_in_at IS NOT NULL) AS break_min,
+      (SELECT COALESCE(SUM(b.over_limit_min),0) FROM time_entry_breaks b WHERE b.time_entry_id=t.id AND b.break_in_at IS NOT NULL) AS break_over,
+      u.name, u.role, u.employee_code, u.hourly_rate, l.name location, l.timezone
+    FROM time_entries t JOIN users u ON u.id=t.user_id LEFT JOIN locations l ON l.id=t.location_id
+    WHERE ${conds.join(' AND ')}
+    ORDER BY u.name, t.work_date, t.clock_in`).all(...args);
+
+  const roleLabels = Object.fromEntries(db.prepare('SELECT key, label FROM roles').all().map(r => [r.key, r.label]));
+  const shortLoc = (s) => (s || '').replace('Pho Ha Noi — ', '');
+  const dow = (iso) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(iso + 'T12:00:00').getDay()];
+
+  // user_id -> { meta, days: Map(date -> { entries[], min }) }
+  const byUser = new Map();
+  for (const r of rows) {
+    let u = byUser.get(r.user_id);
+    if (!u) { u = { user_id: r.user_id, name: r.name, role: r.role, role_label: roleLabels[r.role] || r.role, employee_code: r.employee_code, hourly_rate: r.hourly_rate || 0, days: new Map(), locs: new Set() }; byUser.set(r.user_id, u); }
+    if (r.location) u.locs.add(shortLoc(r.location));
+    let day = u.days.get(r.work_date);
+    if (!day) { day = { date: r.work_date, dow: dow(r.work_date), entries: [], min: 0 }; u.days.set(r.work_date, day); }
+    day.entries.push({
+      location: shortLoc(r.location) || '—',
+      in: r.clock_in ? localTime(r.timezone, new Date(r.clock_in)) : '—',
+      out: r.clock_out ? localTime(r.timezone, new Date(r.clock_out)) : '—',
+      worked_min: r.worked_minutes || 0,
+      break_min: r.break_min || 0, break_over: r.break_over || 0,
+    });
+    day.min += r.worked_minutes || 0;
+  }
+
+  const staff = [...byUser.values()].map(u => {
+    const rate = u.hourly_rate || 0;
+    const days = [...u.days.values()].sort((a, b) => a.date.localeCompare(b.date)).map(day => {
+      const sp = tsDaySplit(day.min);
+      const gross = tsHrs(sp.reg) * rate + tsHrs(sp.ot) * rate * TS_OT_MULT + tsHrs(sp.dt) * rate * TS_DT_MULT;
+      return {
+        date: day.date, dow: day.dow, entries: day.entries,
+        break_min: day.entries.reduce((a, e) => a + e.break_min, 0),
+        break_over: day.entries.reduce((a, e) => a + e.break_over, 0),
+        hours: tsHrs(day.min), reg_hours: tsHrs(sp.reg), ot_hours: tsHrs(sp.ot), dt_hours: tsHrs(sp.dt),
+        gross: Math.round(gross * 100) / 100,
+      };
+    });
+    const t = days.reduce((a, d) => ({
+      min: a.min + Math.round(d.hours * 60), reg: a.reg + d.reg_hours, ot: a.ot + d.ot_hours, dt: a.dt + d.dt_hours,
+      gross: a.gross + d.gross, bmin: a.bmin + d.break_min, bover: a.bover + d.break_over,
+    }), { min: 0, reg: 0, ot: 0, dt: 0, gross: 0, bmin: 0, bover: 0 });
+    return {
+      user_id: u.user_id, name: u.name, role: u.role, role_label: u.role_label, employee_code: u.employee_code,
+      hourly_rate: rate, locations: [...u.locs].sort(), days,
+      totals: {
+        days: days.length, hours: Math.round(t.min / 60 * 100) / 100,
+        reg_hours: Math.round(t.reg * 100) / 100, ot_hours: Math.round(t.ot * 100) / 100, dt_hours: Math.round(t.dt * 100) / 100,
+        break_min: t.bmin, break_over: t.bover, gross: Math.round(t.gross * 100) / 100,
+      },
+    };
+  }).sort((a, b) => a.name.localeCompare(b.name));
+
+  res.json({
+    start, end, location_id: locId ? Number(locId) : null, generated_at: new Date().toISOString(),
+    ot_rule: { ot_after_h: 8, dt_after_h: 12, ot_mult: TS_OT_MULT, dt_mult: TS_DT_MULT },
+    staff,
+  });
+});
+
 // ── Analytics report (executive summary) ────────────────────────────────────
 router.get('/analytics', requireRole(ROLES.REPORTS), (req, res) => {
   const { locId } = scope(req); const { start, end } = dateRange(req);

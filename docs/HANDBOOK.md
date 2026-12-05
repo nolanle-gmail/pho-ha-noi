@@ -862,6 +862,20 @@ first cell on Sheets import) with raw numeric values; the billing team opens Goo
 **File → Import → Upload** and it lands in cells correctly (a hint under the buttons spells
 out the steps). It's a client-side download — no Google account or credentials needed.
 
+A **🖨 Individual printouts** button (2026-12-04) opens a **print-ready page with one timesheet
+per staff member** — each on its own page (page-break between people) — and pops the print
+dialog, so a manager can print to paper or **Save as PDF** and hand each staffer their sheet to
+review and sign. Each sheet carries the person's name, employee code, role, pay period, hourly
+rate and **every location they worked**, then a **day-by-day table** (date · weekday · location ·
+clock in/out · break min · Hours/Reg/OT/DT/Gross per day), a totals row, summary tiles
+(Total / Regular / OT / DT / Gross), a **signature block** (employee + manager, with dates) and
+a review statement. **Multi-location:** a staffer's sheet always covers **all** the locations they
+worked, even when the report is filtered to one store — the filter only decides *which people*
+print (those who worked the selected store); a day split across two stores lists both punches
+under one date. Reg/OT/DT use the same California daily split, computed per calendar day. Data
+comes from `GET /api/reports/timesheets/detail?location_id&start&end` (per-staff → per-day → per-entry
+detail); a location-scoped manager who can't see other stores still only prints their own store's hours.
+
 When a **Google service account** is configured on the server, a **🔗 Create Sheet** button
 also appears: it creates a **live Google Sheet** of the timesheet (bold headers, auto-sized
 columns, per-staff rows + totals + by-location summary) and opens its **shareable link** in a
