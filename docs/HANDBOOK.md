@@ -2791,6 +2791,21 @@ seven days):
   colour; a shift with no job is a neutral grey. The **Staff app** schedule (My Schedule
   and the lead Team view) colours each shift **the same way — the whole block by its job**,
   so a job reads the same colour in both apps.
+- **Per-shift colour override (2026-12-05).** The shift editor has a **Color** dropdown right
+  next to **Assign jobs**, with a **live swatch**. It defaults to **"Default (by job)"** (the
+  automatic job colour above), but a manager can pick a fixed colour — Purple, Blue, Teal, Green,
+  Olive, Amber, Orange, Red, Pink or Gray — to make a particular shift stand out however they like.
+  The choice is stored on the shift (`shifts.color`, a palette key; null = by job) and the grid
+  paints the block with it. Backend validates the key (anything unknown → null). `SCHED_COLORS` /
+  `shiftColor(s)` on the front end mirror `SHIFT_COLORS` / `normColor` on the server.
+- **Reassign a shift to a different staffer (2026-12-05).** When a scheduled person becomes
+  unavailable, the manager no longer has to delete and re-add: editing an existing **work** shift now
+  shows a **Staff dropdown** ("reassign to a different person"), pre-selected to the current staffer.
+  Pick someone else and **Save** and the shift moves to them — `PUT /schedule/shifts/:id` accepts a new
+  `user_id`, validates the replacement (active, shift-scheduled, assigned to this location) and
+  re-runs the **cross-location double-book guard** against the new person; changing the dropdown also
+  **rebinds the live overtime check**. If the shift was already **published**, the old staffer is
+  messaged it was **removed** and the new one that it was **added** (a draft stays silent).
 - Under each staff member's name the grid shows their **total as `<hours> hrs / $<pay>`**
   **for this location** (the week, or the day in Day view). The hours and pay **include
   paid leave — Paid Sick Leave and PTO** — as well as worked hours; pay = (worked +

@@ -809,6 +809,11 @@ function leaveSpec(body) {
 }
 
 // Validate + normalize a shift body against a location the requester owns.
+// Optional per-shift color override. A fixed palette (keys mirror the frontend's
+// SCHED_COLORS); anything else → null (color by job, the default).
+const SHIFT_COLORS = new Set(['purple', 'blue', 'teal', 'green', 'olive', 'amber', 'orange', 'red', 'pink', 'gray']);
+const normColor = (c) => (SHIFT_COLORS.has(String(c || '').toLowerCase()) ? String(c).toLowerCase() : null);
+
 function prepareShift(req, res) {
   const locId = parseInt(req.body.location_id, 10);
   const userId = parseInt(req.body.user_id, 10);
@@ -958,8 +963,8 @@ router.post('/shifts', requireRole(ROLES.MANAGE), (req, res) => {
   }
   // A new WORK shift starts as a DRAFT (published=0) — hidden from staff until the manager
   // hits Publish for that week; leave is visible immediately (published=1).
-  const r = db.prepare(`INSERT INTO shifts (user_id,location_id,shift_date,start_time,end_time,notes,created_by,kind,all_day,leave_hours,published) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(p.userId, p.locId, req.body.shift_date, start, end, req.body.notes || null, req.user.id, p.kind, p.allDay, p.leaveHours, isLeave ? 1 : 0);
+  const r = db.prepare(`INSERT INTO shifts (user_id,location_id,shift_date,start_time,end_time,notes,color,created_by,kind,all_day,leave_hours,published) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(p.userId, p.locId, req.body.shift_date, start, end, req.body.notes || null, isLeave ? null : normColor(req.body.color), req.user.id, p.kind, p.allDay, p.leaveHours, isLeave ? 1 : 0);
   setShiftJobs(Number(r.lastInsertRowid), p.jobIds);
   if (!isLeave) setShiftBreaks(Number(r.lastInsertRowid), p.userId, req.body.shift_date, req.body.breaks, start, end);
   auditLog(req, 'shift_create', 'shift', r.lastInsertRowid, { user_id: p.userId, location_id: p.locId, date: req.body.shift_date, kind: p.kind });
@@ -979,22 +984,45 @@ router.put('/shifts/:id', requireRole(ROLES.MANAGE), (req, res) => {
   const end = isLeave && spec.allDay ? null : (req.body.end_time !== undefined ? (req.body.end_time || null) : shift.end_time);
   const date = req.body.shift_date !== undefined ? req.body.shift_date : shift.shift_date;
   const notes = req.body.notes !== undefined ? (req.body.notes || null) : shift.notes;
+  const color = isLeave ? null : (req.body.color !== undefined ? normColor(req.body.color) : shift.color);
+  // Optional reassignment to a DIFFERENT staff member (the assigned person became
+  // unavailable). Validate the replacement like a new shift: active, shift-scheduled,
+  // and actually linked to this location.
+  let newUserId = shift.user_id;
+  const reqUid = req.body.user_id !== undefined ? parseInt(req.body.user_id, 10) : null;
+  if (reqUid && reqUid !== shift.user_id) {
+    const nu = db.prepare(`SELECT id, role FROM users WHERE id=? AND is_active=1`).get(reqUid);
+    if (!nu) return res.status(404).json({ error: 'Replacement staff member not found.' });
+    if (roleScope(nu.role) === 'all') return res.status(400).json({ error: 'That role is not shift-scheduled.' });
+    const linked = db.prepare(`SELECT 1 FROM users WHERE id=? AND location_id=?
+      UNION SELECT 1 FROM staff_locations WHERE user_id=? AND location_id=?`).get(reqUid, shift.location_id, reqUid, shift.location_id);
+    if (!linked) return res.status(400).json({ error: 'That staff member is not assigned to this location.' });
+    newUserId = reqUid;
+  }
   if (!isLeave) {
-    const conflict = shiftConflict(shift.user_id, shift.location_id, date, start, end, shift.id);
+    const conflict = shiftConflict(newUserId, shift.location_id, date, start, end, shift.id);
     if (conflict) return res.status(409).json({ error: conflict });
   }
-  db.prepare(`UPDATE shifts SET shift_date=?, start_time=?, end_time=?, notes=?, kind=?, all_day=?, leave_hours=?, updated_at=datetime('now') WHERE id=?`)
-    .run(date, start, end, notes, spec.kind, spec.allDay, spec.leaveHours, shift.id);
+  db.prepare(`UPDATE shifts SET user_id=?, shift_date=?, start_time=?, end_time=?, notes=?, color=?, kind=?, all_day=?, leave_hours=?, updated_at=datetime('now') WHERE id=?`)
+    .run(newUserId, date, start, end, notes, color, spec.kind, spec.allDay, spec.leaveHours, shift.id);
   // Leave has no jobs or breaks; a work shift keeps them.
   if (isLeave) { db.prepare(`DELETE FROM shift_jobs WHERE shift_id=?`).run(shift.id); db.prepare(`DELETE FROM shift_breaks WHERE shift_id=?`).run(shift.id); }
   else {
     if (Array.isArray(req.body.job_ids)) setShiftJobs(shift.id, [...new Set(req.body.job_ids.map(n => parseInt(n, 10)).filter(Boolean))]);
-    if (Array.isArray(req.body.breaks)) setShiftBreaks(shift.id, shift.user_id, date, req.body.breaks, start, end);
+    if (Array.isArray(req.body.breaks)) setShiftBreaks(shift.id, newUserId, date, req.body.breaks, start, end);
   }
-  auditLog(req, 'shift_update', 'shift', shift.id, { date, kind: spec.kind });
-  // Only tell them if this shift was already PUBLISHED (something they can see). A draft
+  const reassigned = newUserId !== shift.user_id;
+  auditLog(req, 'shift_update', 'shift', shift.id, { date, kind: spec.kind, reassigned_from: reassigned ? shift.user_id : undefined, reassigned_to: reassigned ? newUserId : undefined });
+  // Only tell staff if this shift was already PUBLISHED (something they can see). A draft
   // edit stays silent — the manager is still building the week, Publish will announce it.
-  if (shift.published === 1) notifyShiftChange(req.user.id, { user_id: shift.user_id, location_id: shift.location_id, shift_date: date, start_time: start, end_time: end, kind: spec.kind }, 'changed');
+  if (shift.published === 1) {
+    if (reassigned) {
+      notifyShiftChange(req.user.id, { user_id: shift.user_id, location_id: shift.location_id, shift_date: date, start_time: start, end_time: end, kind: spec.kind }, 'removed');
+      notifyShiftChange(req.user.id, { user_id: newUserId, location_id: shift.location_id, shift_date: date, start_time: start, end_time: end, kind: spec.kind }, 'added');
+    } else {
+      notifyShiftChange(req.user.id, { user_id: shift.user_id, location_id: shift.location_id, shift_date: date, start_time: start, end_time: end, kind: spec.kind }, 'changed');
+    }
+  }
   res.json({ success: true });
 });
 

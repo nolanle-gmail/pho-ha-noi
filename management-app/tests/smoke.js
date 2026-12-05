@@ -405,6 +405,34 @@ const check = (name, ok, detail = '') => {
     check('over-10h day allows more than 2 breaks', !!longShift && longShift.breaks.length === 4, 'count=' + (longShift && longShift.breaks.length));
     r = await fetch(base + `/api/schedule/shifts/${shiftRes.id}`, { method: 'PUT', headers: H(mgr.token), body: JSON.stringify({ start_time: '08:00', job_ids: [jobIds[0]] }) });
     check('manager updates shift', r.status === 200, await r.text());
+    // Per-shift colour override — saves, returns on the grid, and an invalid value falls back to default.
+    await fetch(base + `/api/schedule/shifts/${shiftRes.id}`, { method: 'PUT', headers: H(mgr.token), body: JSON.stringify({ color: 'red' }) });
+    let wkc = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}`, { headers: H(mgr.token) }));
+    let cShift = (wkc.staff.find(s => s.id === schedStaff.id) || {}).shifts.find(s => s.id === shiftRes.id);
+    check('per-shift colour override saves + returns on the grid', !!cShift && cShift.color === 'red', JSON.stringify(cShift && cShift.color));
+    await fetch(base + `/api/schedule/shifts/${shiftRes.id}`, { method: 'PUT', headers: H(mgr.token), body: JSON.stringify({ color: 'not-a-color' }) });
+    wkc = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}`, { headers: H(mgr.token) }));
+    cShift = (wkc.staff.find(s => s.id === schedStaff.id) || {}).shifts.find(s => s.id === shiftRes.id);
+    check('an invalid colour falls back to default (null)', !!cShift && !cShift.color, JSON.stringify(cShift && cShift.color));
+    // Reassign a shift to a different staffer (assigned person became unavailable → pick a replacement).
+    const schedStaff2 = wk.staff.find(s => s.id !== schedStaff.id);
+    if (schedStaff2) {
+      // Clear the replacement's shifts that day (any location) so the reassignment can't hit an overlap.
+      const fr = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}`, { headers: H(token) }));
+      for (const os of ((fr.staff.find(s => s.id === schedStaff2.id) || {}).shifts || []).filter(s => s.shift_date === wk.days[1])) await fetch(base + `/api/schedule/shifts/${os.id}`, { method: 'DELETE', headers: H(token) });
+      r = await fetch(base + `/api/schedule/shifts/${shiftRes.id}`, { method: 'PUT', headers: H(mgr.token), body: JSON.stringify({ user_id: schedStaff2.id }) });
+      check('reassign a shift to a different staffer (200)', r.status === 200, await r.text());
+      const wkr = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}`, { headers: H(mgr.token) }));
+      const movedTo = (wkr.staff.find(s => s.id === schedStaff2.id) || {}).shifts.find(s => s.id === shiftRes.id);
+      const goneFrom = (wkr.staff.find(s => s.id === schedStaff.id) || {}).shifts.find(s => s.id === shiftRes.id);
+      check('reassigned shift moves to the new staffer, off the old one', !!movedTo && !goneFrom, JSON.stringify({ moved: !!movedTo, gone: !goneFrom }));
+      await fetch(base + `/api/schedule/shifts/${shiftRes.id}`, { method: 'PUT', headers: H(mgr.token), body: JSON.stringify({ user_id: schedStaff.id }) });  // back, for downstream
+    }
+    const ownerRow = (await j(await fetch(base + '/api/staff', { headers: H(token) }))).find(s => s.role === 'owner');
+    if (ownerRow) {
+      r = await fetch(base + `/api/schedule/shifts/${shiftRes.id}`, { method: 'PUT', headers: H(mgr.token), body: JSON.stringify({ user_id: ownerRow.id }) });
+      check('reassign to a non-scheduled (all-location) role is rejected', r.status === 400 || r.status === 404, 'status=' + r.status);
+    }
     r = await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(mgr.token),
       body: JSON.stringify({ user_id: schedStaff.id, location_id: loc2, shift_date: wk.days[1], start_time: '09:00', end_time: '17:00' }) });
     check('manager cannot schedule another location (403)', r.status === 403, 'status=' + r.status);

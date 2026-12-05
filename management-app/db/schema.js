@@ -743,6 +743,7 @@ function migrate() {
       start_time  TEXT,                         -- "09:00"
       end_time    TEXT,                         -- "17:00"
       notes       TEXT,
+      color       TEXT,                         -- optional per-shift color key (e.g. 'purple'); null = color by job
       created_by  INTEGER REFERENCES users(id),
       created_at  TEXT DEFAULT (datetime('now')),
       updated_at  TEXT                          -- set when a shift is edited (read/unread eye)
@@ -1385,6 +1386,7 @@ function migrate() {
     `ALTER TABLE users ADD COLUMN hourly_rate REAL NOT NULL DEFAULT 0`,
     // Phone is the login credential (10 digits, stored digits-only).
     `ALTER TABLE users ADD COLUMN phone TEXT`,
+    `ALTER TABLE shifts ADD COLUMN color TEXT`,
     `ALTER TABLE locations ADD COLUMN city TEXT`,
     `ALTER TABLE locations ADD COLUMN state TEXT`,
     `ALTER TABLE locations ADD COLUMN zip TEXT`,

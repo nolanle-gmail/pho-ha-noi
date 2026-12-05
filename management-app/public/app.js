@@ -3627,6 +3627,23 @@ const PAID_LEAVE_KINDS = ['sick', 'vacation'];   // vacation = PTO, sick = paid 
 // saturation/lightness keeps white chip text legible for every hue.
 function jobHue(name) { let h = 0; const s = String(name || ''); for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h % 360; }
 function jobColor(name) { const h = jobHue(name); return { bg: `hsl(${h} 55% 40%)`, bd: `hsl(${h} 55% 30%)` }; }
+// Optional per-shift colour override — a fixed named palette a manager can pick in the
+// shift editor (keys mirror the backend's SHIFT_COLORS). null/empty = colour by job.
+const SCHED_COLORS = [
+  { key: 'purple', label: 'Purple', h: 275 }, { key: 'blue', label: 'Blue', h: 215 },
+  { key: 'teal', label: 'Teal', h: 185 }, { key: 'green', label: 'Green', h: 140 },
+  { key: 'olive', label: 'Olive', h: 80 }, { key: 'amber', label: 'Amber', h: 42 },
+  { key: 'orange', label: 'Orange', h: 25 }, { key: 'red', label: 'Red', h: 5 },
+  { key: 'pink', label: 'Pink', h: 330 }, { key: 'gray', label: 'Gray', h: null },
+];
+function schedColorByKey(k) {
+  const c = SCHED_COLORS.find(x => x.key === k); if (!c) return null;
+  if (c.h == null) return { bg: 'hsl(0 0% 45%)', bd: 'hsl(0 0% 35%)' };
+  return { bg: `hsl(${c.h} 55% 40%)`, bd: `hsl(${c.h} 55% 30%)` };
+}
+// The colour to paint a scheduled shift: an explicit per-shift override if set, else the
+// first assigned job's stable colour (the long-standing default).
+function shiftColor(s) { return (s && s.color && schedColorByKey(s.color)) || (s && s.jobs && s.jobs.length ? jobColor(s.jobs[0].name) : null); }
 // Schedule row grouping. Staff are grouped for roster-building in the house's own order:
 // management pinned on top, then Lead → Host → Service → Bar → Bus → Line Cook →
 // Food Runner → Dishwasher → Central Kitchen → Driver → Helper Handy Man, with anything
@@ -3781,8 +3798,8 @@ async function renderLocSchedule() {
     const taskLine = (s) => (s.tasks && s.tasks.length)
       ? `<div class="shift-tasks">${s.tasks.map(t => `<span class="task-chip${t.done ? ' done' : ''}" data-tip="${esc(chipTip(t, t.task_time ? 'at ' + t.task_time : ''))}">📋 ${t.task_time ? esc(to12h(t.task_time)) + ' ' : ''}${esc(t.name)}</span>`).join('')}</div>` : '';
     const hereCards = here.filter(s => !isLeaveShift(s)).map(s => {
-      // Colour the whole block by the job (the first one when several are assigned).
-      const c = s.jobs.length ? jobColor(s.jobs[0].name) : null;
+      // Colour the whole block: the per-shift override if the manager picked one, else the job colour.
+      const c = shiftColor(s);
       const st = c ? ` style="background:${c.bg};border-color:${c.bd}"` : '';
       const draft = s.published === 0;
       return `<div class="shift-card${canEdit ? ' editable' : ''}${c ? ' has-job' : ''}${draft ? ' draft' : ''}"${st} data-shift="${s.id}">
@@ -3941,7 +3958,7 @@ async function renderLocSchedule() {
   const rolesStaffed = orderedRoles.filter(r => r.items.length).length;
   const roleCard = (item) => {
     const s = item.s;
-    const c = s.jobs.length ? jobColor(s.jobs[0].name) : null;
+    const c = shiftColor(s);
     const style = c ? ` style="background:${c.bg};border-color:${c.bd}"` : '';
     const draft = s.published === 0;
     const brk = (s.breaks && s.breaks.length)
@@ -4159,7 +4176,9 @@ async function renderLocSchedule() {
     $('locBody').querySelectorAll('[data-shift]').forEach(c => c.onclick = () => {
       let shift, st;
       for (const s of data.staff) { const f = s.shifts.find(x => x.id == c.dataset.shift); if (f) { shift = f; st = s; break; } }
-      if (shift) shiftModal(st, shift.shift_date, shift, jobs, data.location);
+      // Editing an existing shift: allow reassigning it to a different staffer (staff dropdown),
+      // but only for a WORK shift (leave belongs to a specific person).
+      if (shift) shiftModal(st, shift.shift_date, shift, jobs, data.location, (shift.kind || 'work') === 'work' ? { reassign: true, staffList: data.staff } : {});
     });
     $('locBody').querySelectorAll('[data-copyday]').forEach(b => b.onclick = (e) => {
       e.stopPropagation();
@@ -4367,6 +4386,10 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
   // Role mode (By-role view "+"): no staff chosen yet — the modal shows a staff dropdown
   // and the title is the ROLE, not a name. The role's job(s) are pre-checked.
   const roleMode = !!opts.roleMode;
+  // Reassign mode: editing an existing shift whose assigned staffer became unavailable —
+  // show a staff dropdown (pre-selected to the current person) to pick a replacement.
+  const reassign = !!opts.reassign && !roleMode;
+  const showStaffPicker = roleMode || reassign;
   const staffList = (opts.staffList || []).slice().sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   let cur = staff || { id: null, name: '', shifts: [], hourly_rate: 0 };
   const chosen = new Set((shift && shift.jobs ? shift.jobs : []).map(j => String(j.id)));
@@ -4385,9 +4408,9 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
   host.innerHTML = `<div class="modal-bg"><div class="modal modal-wide"><h3>Schedule — ${roleMode ? esc(opts.roleLabel) : esc(cur.name)}</h3>
     <p class="sub" style="color:var(--muted);margin:.1rem 0 .6rem">${wd} ${fmtDay(dayIso)} · ${esc(shortLoc(location.name))}</p>
     <div class="err" id="mErr"></div>
-    ${roleMode ? `<div class="form-grid"><label style="grid-column:1/-1">Staff <span style="color:var(--muted);font-weight:400">(pick who works this role)</span><select id="s_staff">
-        <option value="">— Pick a staff member —</option>
-        ${staffList.map(s => `<option value="${s.id}">${esc(s.name)}${s.job_title ? ` · ${esc(s.job_title)}` : (s.role ? ` · ${esc(roleLabel(s.role))}` : '')}</option>`).join('')}
+    ${showStaffPicker ? `<div class="form-grid"><label style="grid-column:1/-1">Staff <span style="color:var(--muted);font-weight:400">(${roleMode ? 'pick who works this role' : 'reassign to a different person'})</span><select id="s_staff">
+        ${roleMode ? '<option value="">— Pick a staff member —</option>' : ''}
+        ${staffList.map(s => `<option value="${s.id}"${reassign && String(s.id) === String(cur.id) ? ' selected' : ''}>${esc(s.name)}${s.job_title ? ` · ${esc(s.job_title)}` : (s.role ? ` · ${esc(roleLabel(s.role))}` : '')}</option>`).join('')}
       </select></label></div>` : ''}
     <div class="form-grid"><label style="grid-column:1/-1">Type<select id="s_kind">
         <option value="work">Work Shift</option>
@@ -4413,7 +4436,17 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
       <button type="button" class="btn sm ghost" id="addBrk">+ Add break</button></div>
     <div id="brkHint" class="brk-hint"></div>
     <div id="brkList" class="brk-list"></div>
-    <div class="job-pick-label">Assign jobs <span style="color:var(--muted);font-weight:400">(pick one or more)</span></div>
+    <div class="job-pick-label" style="display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap">
+      <span>Assign jobs <span style="color:var(--muted);font-weight:400">(pick one or more)</span></span>
+      <span style="display:flex;align-items:center;gap:.4rem;font-weight:400;font-size:.85rem" title="Pick a colour for this shift on the schedule — overrides the automatic job colour">
+        <span id="s_colorSwatch" style="width:15px;height:15px;border-radius:3px;display:inline-block;border:1px solid rgba(0,0,0,.25)"></span>
+        <label style="margin:0;font-weight:600">Color</label>
+        <select id="s_color">
+          <option value="">Default (by job)</option>
+          ${SCHED_COLORS.map(c => `<option value="${c.key}"${shift && shift.color === c.key ? ' selected' : ''}>${c.label}</option>`).join('')}
+        </select>
+      </span>
+    </div>
     <div class="job-pick">
       ${depts.map(d => `<div class="job-pick-dept"><div class="jpd-head">${esc(d)}</div>
         ${byDept[d].map(j => `<label class="chk jpick"><input type="checkbox" data-job="${j.id}" ${chosen.has(String(j.id)) ? 'checked' : ''}/> ${esc(j.name)}</label>`).join('')}
@@ -4450,6 +4483,18 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
   $('s_leave_mode').value = shift && isLeaveShift(shift) ? (shift.all_day ? 'all_day' : (shift.start_time ? 'range' : 'hours')) : 'all_day';
   $('s_kind').onchange = applyType; $('s_leave_mode').onchange = applyType;
   applyType();
+
+  // Live colour swatch next to the Color dropdown: the chosen override, or — on Default —
+  // the first assigned job's automatic colour (so the swatch always previews the real colour).
+  const updateColorSwatch = () => {
+    const sel = $('s_color'); if (!sel) return;
+    let c = sel.value ? schedColorByKey(sel.value) : null;
+    if (!c) { const jb = host.querySelector('[data-job]:checked'); const nm = jb ? jb.parentElement.textContent.trim() : ''; c = nm ? jobColor(nm) : { bg: 'hsl(0 0% 72%)', bd: 'hsl(0 0% 60%)' }; }
+    const sw = $('s_colorSwatch'); if (sw) { sw.style.background = c.bg; sw.style.borderColor = c.bd; }
+  };
+  if ($('s_color')) $('s_color').onchange = updateColorSwatch;
+  host.querySelectorAll('[data-job]').forEach(c => c.addEventListener('change', updateColorSwatch));
+  updateColorSwatch();
 
   // Live overtime check — 8h/day and 40h/week, across every location the person works.
   // In role mode the staff member changes via the dropdown, so recompute per selection.
@@ -4510,7 +4555,7 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
   recompute();
 
   // Role mode: picking a staff member rebinds the overtime check to that person's shifts.
-  if (roleMode && $('s_staff')) $('s_staff').onchange = (e) => {
+  if (showStaffPicker && $('s_staff')) $('s_staff').onchange = (e) => {
     cur = staffList.find(s => String(s.id) === String(e.target.value)) || { id: null, name: '', shifts: [], hourly_rate: 0 };
     refreshOthers(); recompute();
   };
@@ -4548,7 +4593,7 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
         if (!crosses && (bs < st || bs + BREAK_MIN > en)) { $('mErr').textContent = `A break at ${b.start_time} must fit inside the shift (${s0}–${s1}).`; return; }
       }
     }
-    const body = { user_id: cur.id, location_id: location.id, shift_date: dayIso, start_time: $('s_start').value, end_time: $('s_end').value, notes: $('s_notes').value, job_ids, breaks };
+    const body = { user_id: cur.id, location_id: location.id, shift_date: dayIso, start_time: $('s_start').value, end_time: $('s_end').value, notes: $('s_notes').value, job_ids, breaks, color: $('s_color') ? $('s_color').value : '' };
     try {
       if (isNew) await api('/schedule/shifts', { method: 'POST', body: JSON.stringify(body) });
       else await api('/schedule/shifts/' + shift.id, { method: 'PUT', body: JSON.stringify(body) });
