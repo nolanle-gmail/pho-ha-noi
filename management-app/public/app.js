@@ -5120,7 +5120,9 @@ async function renderLocTimeClock() {
   // A duplicate/overlapping entry (two punches for one shift). Prevention should stop these forming,
   // but any already in the data get a badge + a Delete so a Manager/Admin can remove the redundant one.
   const dupBadge = (r) => r.duplicate ? ' <span class="badge out" title="Two time entries for the same shift — delete the redundant one.">⚠ duplicate</span>' : '';
-  const delBtn = (r) => (r.duplicate && canEditTc) ? ` <button class="btn sm ghost" style="color:var(--out)" data-tcdel="${r.id}" data-name="${esc(r.name)}" data-in="${esc(r.clock_in || '')}" data-out="${esc(r.clock_out || '')}" title="Delete this duplicate time entry">🗑 Delete</button>` : '';
+  // Delete a time-clock entry (any shift) — for when a manager needs to remove a
+  // mistaken punch. Manager/Admin only; always confirmed with a warning (can't be undone).
+  const delBtn = (r) => canEditTc ? ` <button class="btn sm ghost" style="color:var(--out)" data-tcdel="${r.id}" data-name="${esc(r.name)}" data-in="${esc(r.clock_in || '')}" data-out="${esc(r.clock_out || '')}" data-open="${r.status === 'in' ? '1' : ''}" data-dup="${r.duplicate ? '1' : ''}" title="Delete this time entry (manager correction — cannot be undone)">🗑 Delete</button>` : '';
   // Colour chip for the role a person is scheduled as — same colours as the schedule.
   const tcJob = (job) => job ? ` <span class="tc-job" style="background:${jobColor(job).bg};border-color:${jobColor(job).bd}" title="${esc(job)}">${esc(job)}</span>` : '';
   // The scheduled shift block this punch belongs to (so each line says which shift it is).
@@ -5247,8 +5249,12 @@ async function renderLocTimeClock() {
   });
   $('locBody').querySelectorAll('[data-tcdel]').forEach(b => b.onclick = async () => {
     const span = b.dataset.in ? `${b.dataset.in}${b.dataset.out ? '–' + b.dataset.out : ''}` : '';
-    if (!confirm(`Delete this duplicate time entry for ${b.dataset.name}${span ? ` (${span})` : ''}? This removes the redundant punch and its breaks — it can’t be undone. The other entry stays.`)) return;
-    try { await api('/timeclock/entry/' + b.dataset.tcdel, { method: 'DELETE' }); toast('Duplicate entry deleted'); renderLocTimeClock(); }
+    const msg = `⚠ Delete this time entry${b.dataset.name ? ` for ${b.dataset.name}` : ''}${span ? ` (${span})` : ''}?\n\n`
+      + `This permanently removes the clocked shift and its breaks from the Time Clock, and it cannot be undone.`
+      + (b.dataset.open === '1' ? `\n\n⚠ This person is still CLOCKED IN — deleting removes their in-progress shift.` : '')
+      + (b.dataset.dup === '1' ? `\n\nThe other (kept) entry for this shift stays.` : '');
+    if (!confirm(msg)) return;
+    try { await api('/timeclock/entry/' + b.dataset.tcdel, { method: 'DELETE' }); toast('Time entry deleted'); renderLocTimeClock(); }
     catch (e) { toast(e.message, true); }
   });
   $('locBody').querySelectorAll('[data-ovapprove]').forEach(b => b.onclick = async () => {
