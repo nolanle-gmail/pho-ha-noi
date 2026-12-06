@@ -5271,7 +5271,7 @@ async function renderLocTimeClock() {
     </div>` : '';
   $('locBody').innerHTML = `
     <div class="row-between sched-head">
-      <div class="week-nav"><button class="btn sm ghost" id="tcPrev">‹ Prev</button><button class="btn sm ghost" id="tcToday">Today</button><button class="btn sm ghost" id="tcNext">Next ›</button></div>
+      <div class="week-nav"><button class="btn sm ghost" id="tcPrev">‹ Prev</button><button class="btn sm ghost" id="tcToday">Today</button><button class="btn sm ghost" id="tcNext">Next ›</button><input type="date" id="tcDatePick" value="${data.date}" title="Jump to a date" style="margin-left:.5rem;padding:.25rem .45rem;border:1px solid var(--line);border-radius:8px;font:inherit;color:inherit;background:var(--bg,#fff)"></div>
       <div class="week-label">${wd} <strong>${fmtDay(data.date)}</strong>, ${data.date.slice(0, 4)}</div>
       <div style="display:flex;gap:.4rem">
         <a class="btn sm ghost" href="${shiftBoardUrl(loc.name)}" target="_blank" rel="noopener" title="Full-screen TV board of today's scheduled staff + clock/break status">📺 Shift Board (TV)</a>
@@ -5302,6 +5302,7 @@ async function renderLocTimeClock() {
   $('tcPrev').onclick = () => go(addDaysIso(data.date, -1));
   $('tcNext').onclick = () => go(addDaysIso(data.date, 1));
   $('tcToday').onclick = () => go(data.today || fmtLocalIso(new Date()));
+  if ($('tcDatePick')) $('tcDatePick').onchange = (e) => { const v = e.target.value; if (/^\d{4}-\d{2}-\d{2}$/.test(v)) go(v); };
   // Live name search: hide staff whose name/code doesn't match, in the DOM (no re-fetch),
   // so focus and speed are kept. The query lives in S.tcSearch so it survives the board's
   // 20s auto-refresh re-render (which re-applies it below).
@@ -5408,7 +5409,7 @@ async function renderLocTimeClock() {
   S._tcTimer = setTimeout(function tcTick() {
     if (!(S.section === 'locations' && S.locTab === 'timeclock' && S.locDetailId)) return; // left the board → stop
     if ($('modalHost') && $('modalHost').innerHTML) { S._tcTimer = setTimeout(tcTick, 20000); return; } // a dialog is open → wait
-    if (document.activeElement && document.activeElement.id === 'tcNameSearch') { S._tcTimer = setTimeout(tcTick, 20000); return; } // mid-search → don't steal focus
+    if (document.activeElement && ['tcNameSearch', 'tcDatePick'].includes(document.activeElement.id)) { S._tcTimer = setTimeout(tcTick, 20000); return; } // mid-search / picking a date → don't steal focus
     renderLocTimeClock();   // re-render (and reschedule its own timer)
   }, 20000);
 }
