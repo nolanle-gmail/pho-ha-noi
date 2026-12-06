@@ -7568,6 +7568,7 @@ async function renderRepTimesheets() {
       <button class="btn" id="tsPrint" ${d.by_staff.length ? '' : 'disabled'} title="One printable timesheet per staff member — day-by-day hours across every location, with a signature line to review. Opens a print-ready page.">🖨 Individual printouts</button>
       <span class="sub" style="color:var(--muted);align-self:center">${esc(locName)} · ${esc(d.start)} → ${esc(d.end)}</span>
     </div>
+    ${d.snapped ? `<p class="sub" style="margin:.1rem 0 .5rem;color:var(--muted);font-size:.78rem">📅 Range expanded from <strong>${esc(d.requested_start)} → ${esc(d.requested_end)}</strong> to whole <strong>Sat–Fri workweeks</strong> (${esc(d.start)} → ${esc(d.end)}) so weekly overtime is computed on complete weeks.</p>` : ''}
     ${d.by_staff.length ? (d.gsheet
       ? '<p class="sub" style="color:var(--muted);margin:.1rem 0 .4rem;font-size:.78rem">📊 <strong>Google Sheets:</strong> click <strong>🔗 Create Sheet</strong> for a live Google Sheet with a shareable link (opens in a new tab). Or <strong>⬇ Google Sheets</strong> to download a CSV to import (File → Import → Upload).</p>'
       : '<p class="sub" style="color:var(--muted);margin:.1rem 0 .4rem;font-size:.78rem">📊 <strong>Google Sheets:</strong> click <strong>⬇ Google Sheets</strong>, then in Google Sheets open <strong>File → Import → Upload</strong> and drop the downloaded file (choose “Replace spreadsheet” or “Insert new sheet”).</p>') : ''}
@@ -7587,7 +7588,7 @@ async function renderRepTimesheets() {
         ${d.by_location.map(l => `<tr><td>${esc(shortLoc(l.location) || '—')}</td><td class="num">${l.headcount}</td><td class="num">${numf(l.hours)}</td><td class="num ${l.ot_hours ? 'warn' : ''}">${l.ot_hours ? numf(l.ot_hours) : '—'}</td><td class="num ${l.dt_hours ? 'warn' : ''}">${l.dt_hours ? numf(l.dt_hours) : '—'}</td><td class="num"><strong>${money(l.labor_cost)}</strong></td></tr>`).join('')}
         <tr style="border-top:2px solid var(--line)"><td><strong>All locations</strong></td><td class="num"><strong>${d.headcount}</strong></td><td class="num"><strong>${numf(d.total_hours)}</strong></td><td class="num"><strong>${numf(d.total_ot_hours)}</strong></td><td class="num"><strong>${numf(d.total_dt_hours || 0)}</strong></td><td class="num"><strong>${money(d.total_labor_cost)}</strong></td></tr>
       </tbody></table></div></div>` : ''}
-    <p class="sub" style="margin-top:.8rem;color:var(--muted)">California daily rule, per calendar day: first ${d.ot_rule ? d.ot_rule.ot_after_h : 8}h = regular, the ${d.ot_rule ? d.ot_rule.ot_after_h : 8}–${d.ot_rule ? d.ot_rule.dt_after_h : 12}h band = <strong>OT</strong> at ${d.ot_rule ? d.ot_rule.ot_mult : 1.5}×, hours past ${d.ot_rule ? d.ot_rule.dt_after_h : 12} = <strong>DT</strong> at ${d.ot_rule ? d.ot_rule.dt_mult : 2}×. OT and DT are shown separately; gross pay applies each multiplier. Gross is 0 where a staffer’s hourly rate isn’t set. Completed shifts only.</p>`;
+    <p class="sub" style="margin-top:.8rem;color:var(--muted)">California overtime on the <strong>Saturday–Friday workweek</strong> (also satisfies federal): <strong>Daily</strong> — first 8h/day = regular, the 8–12h band = <strong>OT</strong> 1.5×, past 12h = <strong>DT</strong> 2×. <strong>Weekly</strong> — straight-time hours over 40 in the week = <strong>OT</strong> 1.5×. <strong>7th consecutive day</strong> — if all 7 days of the week are worked, that day is 1.5× for the first 8h and 2× beyond (no double-counting). OT and DT are shown separately; gross applies each multiplier. Gross is 0 where a staffer’s hourly rate isn’t set. Completed shifts only.</p>`;
   wireReportFilters(true);
   wireStaffFilter(renderRepTimesheets);
   $('tsRun').onclick = renderRepTimesheets;
@@ -7629,28 +7630,31 @@ async function printIndividualTimesheets(locName) {
   const page = (s) => {
     const t = s.totals;
     const multiLoc = (s.locations || []).length > 1;
-    const dayRows = s.days.map(day => {
-      // One row per clocked entry; the date/day/totals show on the first row of each day (rowspan).
-      return day.entries.map((e, i) => {
-        const first = i === 0;
-        const rs = day.entries.length;
+    // One tbody per Sat–Fri workweek: day rows (Hours only) + a week subtotal carrying the week's
+    // Reg/OT/DT/Gross, because overtime is a per-week figure (daily + weekly-40 + 7th-day).
+    const weekBlocks = (s.weeks || []).map(w => {
+      const wt = w.totals;
+      const rows = w.days.map(day => day.entries.map((e, i) => {
+        const first = i === 0, rs = day.entries.length;
         return `<tr>
           ${first ? `<td rowspan="${rs}" class="dt">${esc2(day.date)}</td><td rowspan="${rs}" class="dw">${esc2(day.dow)}</td>` : ''}
           <td class="loc">${esc2(e.location)}</td>
           <td class="n">${esc2(e.in)}</td><td class="n">${esc2(e.out)}</td>
           <td class="n">${e.break_min ? e.break_min + (e.break_over ? ` <span class="over">(+${e.break_over})</span>` : '') : '—'}</td>
-          ${first ? `<td rowspan="${rs}" class="n b">${nf(day.hours)}</td>
-            <td rowspan="${rs}" class="n">${day.reg_hours ? nf(day.reg_hours) : '—'}</td>
-            <td rowspan="${rs}" class="n ${day.ot_hours ? 'warn' : ''}">${day.ot_hours ? nf(day.ot_hours) : '—'}</td>
-            <td rowspan="${rs}" class="n ${day.dt_hours ? 'warn' : ''}">${day.dt_hours ? nf(day.dt_hours) : '—'}</td>
-            <td rowspan="${rs}" class="n">${s.hourly_rate ? money(day.gross) : '—'}</td>` : ''}
+          ${first ? `<td rowspan="${rs}" class="n b">${nf(day.hours)}</td>` : ''}
         </tr>`;
-      }).join('');
+      }).join('')).join('');
+      const split = `Reg <b>${nf(wt.reg_hours)}</b> · <span class="${wt.ot_hours ? 'warn' : ''}">OT <b>${nf(wt.ot_hours)}</b></span> · <span class="${wt.dt_hours ? 'warn' : ''}">DT <b>${nf(wt.dt_hours)}</b></span>${s.hourly_rate ? ` · Gross <b>${money(wt.gross)}</b>` : ''}`;
+      return `<tbody class="wk">
+        <tr class="wkhead"><td colspan="7">Workweek ${esc2(w.week_start)} → ${esc2(w.week_end)}</td></tr>
+        ${rows}
+        <tr class="wksub"><td colspan="6" class="tot">Week subtotal · ${wt.days} day${wt.days === 1 ? '' : 's'}${wt.break_min ? ` · ${wt.break_min} break min${wt.break_over ? ` (${wt.break_over} over)` : ''}` : ''} — ${split}</td><td class="n b">${nf(wt.hours)}</td></tr>
+      </tbody>`;
     }).join('');
     return `<section class="sheet">
       <header>
         <div class="co"><div class="brand">Phở Hà Nội</div><div class="doc">Individual Timesheet</div></div>
-        <div class="period"><div>Pay period</div><strong>${esc2(d.start)} → ${esc2(d.end)}</strong></div>
+        <div class="period"><div>Pay period (Sat–Fri)</div><strong>${esc2(d.start)} → ${esc2(d.end)}</strong></div>
       </header>
       <div class="who">
         <div><span class="k">Staff</span><span class="v">${esc2(s.name)}</span></div>
@@ -7662,14 +7666,12 @@ async function printIndividualTimesheets(locName) {
       <table class="days">
         <thead><tr>
           <th>Date</th><th>Day</th><th>Location</th><th class="n">In</th><th class="n">Out</th>
-          <th class="n">Break min</th><th class="n">Hours</th><th class="n">Reg</th><th class="n">OT</th><th class="n">DT</th><th class="n">Gross</th>
+          <th class="n">Break min</th><th class="n">Hours</th>
         </tr></thead>
-        <tbody>${dayRows}</tbody>
+        ${weekBlocks}
         <tfoot><tr>
-          <td colspan="6" class="tot">TOTAL · ${t.days} day${t.days === 1 ? '' : 's'}${t.break_min ? ` · ${t.break_min} break min${t.break_over ? ` (${t.break_over} over)` : ''}` : ''}</td>
-          <td class="n b">${nf(t.hours)}</td><td class="n">${nf(t.reg_hours)}</td>
-          <td class="n ${t.ot_hours ? 'warn' : ''}">${nf(t.ot_hours)}</td><td class="n ${t.dt_hours ? 'warn' : ''}">${nf(t.dt_hours)}</td>
-          <td class="n b">${s.hourly_rate ? money(t.gross) : '—'}</td>
+          <td colspan="6" class="tot">TOTAL · ${t.days} day${t.days === 1 ? '' : 's'} — Reg <b>${nf(t.reg_hours)}</b> · <span class="${t.ot_hours ? 'warn' : ''}">OT <b>${nf(t.ot_hours)}</b></span> · <span class="${t.dt_hours ? 'warn' : ''}">DT <b>${nf(t.dt_hours)}</b></span>${s.hourly_rate ? ` · Gross <b>${money(t.gross)}</b>` : ''}</td>
+          <td class="n b">${nf(t.hours)}</td>
         </tr></tfoot>
       </table>
       <div class="summary">
@@ -7686,7 +7688,7 @@ async function printIndividualTimesheets(locName) {
         <div class="line date"><span></span><label>Date</label></div>
       </div>
       <p class="rev">I have reviewed the hours above and confirm they are accurate${s.hourly_rate ? '' : ' (hourly rate not on file — gross pay to be calculated by payroll)'}.</p>
-      <footer>Overtime: California daily — first ${r.ot_after_h}h/day regular, ${r.ot_after_h}–${r.dt_after_h}h band at ${r.ot_mult}× (OT), past ${r.dt_after_h}h at ${r.dt_mult}× (DT). Completed shifts only. Generated ${esc2(genAt)}.</footer>
+      <footer>California overtime, Sat–Fri workweek: daily first ${r.ot_after_h}h regular, ${r.ot_after_h}–${r.dt_after_h}h at ${r.ot_mult}× (OT), past ${r.dt_after_h}h at ${r.dt_mult}× (DT); weekly over ${r.weekly_ot_after_h || 40}h at ${r.ot_mult}× (OT); 7th consecutive day worked at ${r.ot_mult}× (first 8h) / ${r.dt_mult}× (beyond). OT/DT are per workweek. Completed shifts only. Generated ${esc2(genAt)}.</footer>
     </section>`;
   };
 
@@ -7712,6 +7714,9 @@ async function printIndividualTimesheets(locName) {
       table.days .b{font-weight:700} .warn{color:#b45309} .over{color:#b45309;font-size:11px}
       table.days tfoot td{border-top:2px solid #d1d5db;border-bottom:0;padding-top:7px;font-weight:600}
       table.days tfoot .tot{color:#555}
+      table.days tbody.wk tr.wkhead td{background:#faf5ef;font-weight:700;color:#7c2d12;border-bottom:1px solid #e5e7eb;padding:6px 7px;font-size:11px}
+      table.days tr.wksub td{border-top:1px solid #d1d5db;font-weight:600;color:#444;background:#fcfcfc}
+      table.days tr.wksub .tot{color:#555}
       .summary{display:flex;gap:8px;margin:16px 0 4px;flex-wrap:wrap}
       .summary .box{flex:1;min-width:92px;border:1px solid #e5e7eb;border-radius:8px;padding:8px 10px}
       .summary .bl{font-size:10px;text-transform:uppercase;letter-spacing:.03em;color:#888} .summary .bv{font-size:17px;font-weight:700}

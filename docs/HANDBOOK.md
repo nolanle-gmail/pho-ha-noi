@@ -954,15 +954,24 @@ and optional **`GSHEET_LINK_ACCESS`** (`view` default / `edit` / `none`), **`GSH
 (comma-separated editors, e.g. the billing team) and **`GSHEET_NOTIFY`**. Without the secret the
 button is hidden and the endpoint returns 501.
 
-**Overtime** follows the platform's California daily rule (identical to the Time Clock
-payroll export's `daySplit`): regular ≤ 8h/day, **OT 1.5×** for 8–12h, **double-time 2×**
-beyond 12h. It is computed on each **calendar day's total** worked minutes: every clocked
-entry is first rolled up per (staffer, `work_date`), then that day's total is split once —
-so a **split shift** (two entries the same day) is treated as one day, not two (fixed
-2026-11-21; it used to split each punch separately, mis-stating OT). **OT and double-time are
-shown in SEPARATE columns** (**OT hrs** = the 8–12h band only, **DT hrs** = hours past 12), each
-with its own KPI — so a 13h day reads **8 reg / 4 OT / 1 DT**, not 5 OT (fixed 2026-11-22; the OT
-column used to bundle the double-time hours). Gross pay applies the correct multiplier to each band.
+**Overtime** follows the **full California rule on the Saturday–Friday workweek** (fixed 2026-12-06;
+it previously applied **daily OT only**, which under-paid OT). Three bands, computed **per workweek** with
+no double-counting (CA DLSE method), which also satisfies federal FLSA:
+- **Daily** — regular ≤ 8h/day, **OT 1.5×** for the 8–12h band, **double-time 2×** past 12h. Computed on
+  each **calendar day's total** (every punch rolled up per (staffer, `work_date`) first, then split once —
+  so a split shift is one day, not two; fixed 2026-11-21).
+- **Weekly** — any remaining **straight-time hours over 40** in the Sat–Fri week become **OT 1.5×**. (This
+  was entirely missing — six 7-hour days = 42h used to show **0 OT**.)
+- **7th consecutive day** — if all 7 days of the workweek are worked, that day is **1.5× for the first 8h
+  and 2× beyond** (never regular).
+
+Because weekly OT needs complete weeks, the **From/To range is snapped outward to whole Sat–Fri workweeks**
+(the report shows the effective range and a note when it was expanded). The calc lives in
+`tsWeekSplit`/`tsSatWeekStart` in `routes/reports.js`, shared by the on-screen report, the CSV/Excel/Google-
+Sheets exports, and the **Individual printouts** (which now group day rows under a per-week subtotal). Worked
+example — a 7-day, 68.75h week = **40 reg / 26.73 OT / 2.02 DT** (was 55.40 / 13.35 / 0). **OT and
+double-time stay in SEPARATE columns** (**OT hrs** 1.5×, **DT hrs** 2×), each with its own KPI. Gross pay
+applies the correct multiplier to each band. Management SW **v284**.
 The same OT/DT split shows under **My Hours** (per-day **+Nh OT / +Nh DT** flags and a Double-time
 total). The **Days** column counts
 **distinct calendar dates worked**, not the number of punches. Each day's hours/OT/pay are

@@ -1904,6 +1904,59 @@ const check = (name, ok, detail = '') => {
         && (att1.incidents || []).every(i => i.user_id === attId)
         && att1.staff_options.length === att.staff_options.length, JSON.stringify({ staff: (att1.by_staff || []).length, inc: (att1.incidents || []).length, echo: att1.user_id }));
     }
+    // ── California overtime: daily + WEEKLY (40h) + 7th-consecutive-day, on the Sat–Fri workweek ──
+    // Replicates two real production cases to lock the calculation.
+    {
+      const _odb = require('../db/database');
+      const satOf = (ds) => { const d = new Date(ds + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 1) % 7) - 14); return d.toISOString().slice(0, 10); };
+      const addU = (ds, n) => { const d = new Date(ds + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+      const sat = satOf(bToday), fri = addU(sat, 6);
+      const mkOtStaff = (name, mins, dayOffsets) => {
+        _odb.prepare("DELETE FROM users WHERE name=?").run(name);
+        const u = Number(_odb.prepare("INSERT INTO users (name, role, location_id, is_active, email, password_hash, employee_code) VALUES (?, 'server', ?, 1, ?, 'x', ?)")
+          .run(name, loc1, 'zzot' + Math.random().toString(36).slice(2, 8) + '@x.invalid', 'ZZ' + String(Date.now()).slice(-7)).lastInsertRowid);
+        dayOffsets.forEach((off, i) => { const wd = addU(sat, off); _odb.prepare("INSERT INTO time_entries (user_id, location_id, work_date, clock_in, clock_out, worked_minutes, scheduled_minutes) VALUES (?,?,?,?,?,?,480)")
+          .run(u, loc1, wd, wd + 'T16:00:00.000Z', wd + 'T23:59:00.000Z', mins[i]); });
+        return u;
+      };
+      // Efren-like: all 7 days, long days → daily OT, weekly OT AND the 7th-day premium.
+      const efMins = [644, 638, 519, 636, 444, 643, 601];
+      const efU = mkOtStaff('ZZ OT Seven', efMins, [0, 1, 2, 3, 4, 5, 6]);
+      // Dung-like: six ~7h days, no long day → PURE weekly OT (daily-only would show 0 OT).
+      const dgU = mkOtStaff('ZZ OT Weekly', [440, 410, 409, 416, 400, 399], [1, 2, 3, 4, 5, 6]);
+
+      const ef = await j(await fetch(base + `/api/reports/timesheets?user_id=${efU}&start=${sat}&end=${fri}`, { headers: H(token) }));
+      const efR = ef.by_staff[0] || {};
+      check('CA OT: 7-day week → 40 reg / 26.73 OT / 2.02 DT (daily + weekly-40 + 7th-day)',
+        efR.reg_hours === 40 && efR.ot_hours === 26.73 && efR.dt_hours === 2.02 && efR.hours === 68.75,
+        JSON.stringify({ reg: efR.reg_hours, ot: efR.ot_hours, dt: efR.dt_hours, tot: efR.hours }));
+      check('CA OT: ot_rule advertises weekly-40 + 7th-day on the Sat–Fri workweek',
+        ef.ot_rule && ef.ot_rule.weekly_ot_after_h === 40 && ef.ot_rule.seventh_day === true);
+
+      const dg = await j(await fetch(base + `/api/reports/timesheets?user_id=${dgU}&start=${sat}&end=${fri}`, { headers: H(token) }));
+      const dgR = dg.by_staff[0] || {};
+      check('CA OT: pure weekly OT — six ~7h days (41.23h) → 40 reg / 1.23 OT / 0 DT (was 0 OT)',
+        dgR.reg_hours === 40 && dgR.ot_hours === 1.23 && dgR.dt_hours === 0 && dgR.hours === 41.23,
+        JSON.stringify({ reg: dgR.reg_hours, ot: dgR.ot_hours, dt: dgR.dt_hours }));
+
+      // Individual printout uses the same weekly method, grouped into Sat–Fri workweek blocks.
+      const efDet = await j(await fetch(base + `/api/reports/timesheets/detail?user_id=${efU}&start=${sat}&end=${fri}`, { headers: H(token) }));
+      const efSheet = (efDet.staff || [])[0] || {};
+      check('CA OT: individual printout totals match (40 / 26.73 / 2.02) + per-week blocks',
+        efSheet.totals && efSheet.totals.reg_hours === 40 && efSheet.totals.ot_hours === 26.73 && efSheet.totals.dt_hours === 2.02
+        && Array.isArray(efSheet.weeks) && efSheet.weeks.length === 1 && efSheet.weeks[0].totals.ot_hours === 26.73,
+        JSON.stringify(efSheet.totals && { reg: efSheet.totals.reg_hours, ot: efSheet.totals.ot_hours, dt: efSheet.totals.dt_hours, weeks: (efSheet.weeks || []).length }));
+
+      // Snap: a mid-week From/To expands to the whole Sat–Fri week, so weekly OT is still correct.
+      const snap = await j(await fetch(base + `/api/reports/timesheets?user_id=${efU}&start=${addU(sat, 2)}&end=${addU(sat, 4)}`, { headers: H(token) }));
+      check('CA OT: a partial-week range snaps out to the whole Sat–Fri workweek',
+        snap.start === sat && snap.end === fri && snap.snapped === true
+        && (snap.by_staff[0] || {}).ot_hours === 26.73, JSON.stringify({ start: snap.start, end: snap.end, snapped: snap.snapped }));
+
+      _odb.prepare("DELETE FROM time_entries WHERE user_id IN (?,?)").run(efU, dgU);
+      _odb.prepare("DELETE FROM users WHERE id IN (?,?)").run(efU, dgU);
+    }
+
     const repAn = await j(await fetch(base + '/api/reports/analytics', { headers: H(token) }));
     check('analytics report', repAn.revenue > 0 && repAn.food_cost_pct > 0 && repAn.labor_cost_pct != null && repAn.revenue_trend.length >= 25, JSON.stringify({ f: repAn.food_cost_pct, l: repAn.labor_cost_pct }));
     // No-shows report: ok shape with per-staff rollup + per-incident schedule, hours-missed total.

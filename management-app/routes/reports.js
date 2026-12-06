@@ -140,11 +140,40 @@ const tsDaySplit = (m) => ({
   dt: Math.max(m - TS_DT_AFTER, 0),
 });
 const tsHrs = (m) => Math.round(m / 60 * 100) / 100;
+const TS_WEEK_OT_AFTER = 40 * 60;   // weekly overtime kicks in past 40h in the Sat–Fri workweek
+// Saturday that starts the workweek containing `dateStr` (workweek = Sat → Fri). Pure calendar math
+// in UTC so it never drifts with the server timezone. getUTCDay: Sun=0 … Sat=6 → Sat maps back 0 days.
+const tsSatWeekStart = (dateStr) => { const d = new Date(dateStr + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 1) % 7)); return d.toISOString().slice(0, 10); };
+const tsAddDays = (dateStr, n) => { const d = new Date(dateStr + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+// California overtime for ONE person's ONE Sat–Fri workweek, given { 'YYYY-MM-DD': worked_minutes }.
+// Returns reg/ot/dt in MINUTES. Follows the CA DLSE method (no pyramiding / double-counting):
+//   1. Daily OT/DT for each workday — 1.5× for the 8–12h band, 2× past 12h.
+//   2. 7th CONSECUTIVE day — if all 7 days of the workweek were worked, the 7th day's hours are
+//      1.5× for the first 8h and 2× beyond 8h (never straight time).
+//   3. Weekly OT — any remaining straight-time (regular) hours over 40h in the week become 1.5× OT.
+// This also satisfies federal (FLSA weekly-40) because California is at least as generous.
+function tsWeekSplit(daysMap) {
+  const dates = Object.keys(daysMap).sort();
+  const seventh = dates.length === 7 ? dates[6] : null;   // all 7 Sat–Fri days worked → Friday is the 7th
+  let reg = 0, ot = 0, dt = 0;
+  for (const d of dates) {
+    const m = daysMap[d];
+    if (d === seventh) { ot += Math.min(m, TS_OT_AFTER); dt += Math.max(m - TS_OT_AFTER, 0); }
+    else { const s = tsDaySplit(m); reg += s.reg; ot += s.ot; dt += s.dt; }
+  }
+  const over = Math.max(0, reg - TS_WEEK_OT_AFTER); reg -= over; ot += over;   // weekly OT on straight time
+  return { reg, ot, dt };
+}
 
 // Compute the payroll timesheet (per-staff + per-location roll-ups) for the request's scope &
 // date range. Shared by the GET report and the Google-Sheet export.
 function timesheetReport(req) {
-  const { ids, locId } = scope(req); const { start, end } = dateRange(req);
+  const { ids, locId } = scope(req);
+  // Weekly overtime + the 7th-day rule are computed per Sat–Fri workweek, so the range is SNAPPED
+  // outward to whole workweeks (the Saturday that starts the first week → the Friday that ends the
+  // last) — otherwise a partial week would mis-count weekly OT. `start`/`end` returned reflect this.
+  const req0 = dateRange(req);
+  const start = tsSatWeekStart(req0.start), end = tsAddDays(tsSatWeekStart(req0.end), 6);
   // Optional: narrow the whole report (staff table, per-location roll-up and totals) to ONE staff
   // member, for reviewing an individual's timesheet.
   const uid = Number(req.query.user_id);
@@ -179,10 +208,8 @@ function timesheetReport(req) {
 
   const byUser = new Map(), byLoc = new Map();
   const locName = {};
-  // California daily OT (≤8h reg, 8–12h OT, >12h double-time) must be computed on each calendar
-  // DAY's TOTAL, not per punch — otherwise a split shift (two entries the same day) mis-splits OT.
-  // So first roll every entry up into per-(staff, work_date) days, then split each day once. The
-  // "Days" column then counts distinct calendar dates worked, not the number of punches.
+  // Roll every punch up into per-(staff, work_date) day totals first — a split shift (two entries the
+  // same day) must be ONE day for the daily 8/12h split and the "Days" count (distinct dates worked).
   const dayAgg = new Map();   // `${user_id}|${work_date}` -> { user_id, date, min, locMin:{} }
   const umeta = new Map();    // user_id -> metadata + break totals over the whole range
   for (const r of rows) {
@@ -196,23 +223,36 @@ function timesheetReport(req) {
     day.min += r.worked_minutes || 0;
     day.locMin[r.location_id] = (day.locMin[r.location_id] || 0) + (r.worked_minutes || 0);
   }
+  // Group each person's days into Sat–Fri workweeks, then apply the full California rule PER WEEK
+  // (daily OT/DT → 7th-consecutive-day premium → weekly OT on straight time over 40h). Weekly OT and
+  // the 7th-day premium can't be seen one day at a time, which is why the old daily-only split was wrong.
+  const userWeeks = new Map();   // user_id -> Map(weekStart -> { days:{date:min}, locMin:{} })
   for (const day of dayAgg.values()) {
-    const um = umeta.get(day.user_id);
-    const rate = um.rate || 0;
-    const sp = tsDaySplit(day.min);   // split this DAY's total once
-    const dayGross = tsHrs(sp.reg) * rate + tsHrs(sp.ot) * rate * TS_OT_MULT + tsHrs(sp.dt) * rate * TS_DT_MULT;
-    let u = byUser.get(day.user_id);
-    if (!u) { u = { user_id: day.user_id, name: um.name, role: um.role, employee_code: um.employee_code, hourly_rate: rate, shifts: 0, min: 0, reg: 0, ot: 0, dt: 0, gross: 0, breakMin: um.breakMin, breakOver: um.breakOver, longBreaks: um.longBreaks, locMin: {} }; byUser.set(day.user_id, u); }
-    u.shifts++;   // one per distinct calendar day worked (shown as "Days")
-    u.min += day.min; u.reg += sp.reg; u.ot += sp.ot; u.dt += sp.dt; u.gross += dayGross;
-    for (const [lid, m] of Object.entries(day.locMin)) u.locMin[lid] = (u.locMin[lid] || 0) + m;
-    // Per-location roll-up: attribute the day's hours/OT/pay to the location where most of the day
-    // was worked (a day split across locations is rare; this keeps each day counted once).
-    let domLid = null, domMax = -1;
-    for (const [lid, m] of Object.entries(day.locMin)) if (m > domMax) { domMax = m; domLid = lid; }
-    let L = byLoc.get(domLid);
-    if (!L) { L = { location_id: domLid, staff: new Set(), min: 0, ot: 0, dt: 0, gross: 0 }; byLoc.set(domLid, L); }
-    L.staff.add(day.user_id); L.min += day.min; L.ot += sp.ot; L.dt += sp.dt; L.gross += dayGross;
+    const wk = tsSatWeekStart(day.date);
+    let wm = userWeeks.get(day.user_id); if (!wm) { wm = new Map(); userWeeks.set(day.user_id, wm); }
+    let w = wm.get(wk); if (!w) { w = { days: {}, locMin: {} }; wm.set(wk, w); }
+    w.days[day.date] = (w.days[day.date] || 0) + day.min;
+    for (const [lid, m] of Object.entries(day.locMin)) w.locMin[lid] = (w.locMin[lid] || 0) + m;
+  }
+  for (const [userId, wm] of userWeeks) {
+    const um = umeta.get(userId); const rate = um.rate || 0;
+    let u = byUser.get(userId);
+    if (!u) { u = { user_id: userId, name: um.name, role: um.role, employee_code: um.employee_code, hourly_rate: rate, shifts: 0, min: 0, reg: 0, ot: 0, dt: 0, gross: 0, breakMin: um.breakMin, breakOver: um.breakOver, longBreaks: um.longBreaks, locMin: {} }; byUser.set(userId, u); }
+    for (const [, w] of wm) {
+      const sp = tsWeekSplit(w.days);                 // CA reg/ot/dt MINUTES for this workweek
+      const wkMin = Object.values(w.days).reduce((a, b) => a + b, 0);
+      const wkGross = tsHrs(sp.reg) * rate + tsHrs(sp.ot) * rate * TS_OT_MULT + tsHrs(sp.dt) * rate * TS_DT_MULT;
+      u.shifts += Object.keys(w.days).length;         // distinct calendar days worked (the "Days" column)
+      u.min += wkMin; u.reg += sp.reg; u.ot += sp.ot; u.dt += sp.dt; u.gross += wkGross;
+      for (const [lid, m] of Object.entries(w.locMin)) u.locMin[lid] = (u.locMin[lid] || 0) + m;
+      // Per-location roll-up: weekly OT isn't a single-day figure, so attribute this WORKWEEK's
+      // hours/OT/DT/pay to the store where the person worked the most that week.
+      let domLid = null, domMax = -1;
+      for (const [lid, m] of Object.entries(w.locMin)) if (m > domMax) { domMax = m; domLid = lid; }
+      let L = byLoc.get(domLid);
+      if (!L) { L = { location_id: domLid, staff: new Set(), min: 0, ot: 0, dt: 0, gross: 0 }; byLoc.set(domLid, L); }
+      L.staff.add(userId); L.min += wkMin; L.ot += sp.ot; L.dt += sp.dt; L.gross += wkGross;
+    }
   }
 
   const by_staff = [...byUser.values()].map(u => {
@@ -241,7 +281,8 @@ function timesheetReport(req) {
   const tot = by_staff.reduce((a, r) => ({ hours: a.hours + r.hours, ot: a.ot + r.ot_hours, dt: a.dt + r.dt_hours, labor: a.labor + r.labor_cost }), { hours: 0, ot: 0, dt: 0, labor: 0 });
   return {
     start, end, location_id: locId ? Number(locId) : null,
-    ot_rule: { ot_after_h: 8, dt_after_h: 12, ot_mult: TS_OT_MULT, dt_mult: TS_DT_MULT },
+    requested_start: req0.start, requested_end: req0.end, snapped: req0.start !== start || req0.end !== end,
+    ot_rule: { ot_after_h: 8, dt_after_h: 12, ot_mult: TS_OT_MULT, dt_mult: TS_DT_MULT, weekly_ot_after_h: 40, seventh_day: true, workweek: 'Sat–Fri' },
     total_hours: Math.round(tot.hours * 100) / 100, total_ot_hours: Math.round(tot.ot * 100) / 100, total_dt_hours: Math.round(tot.dt * 100) / 100,
     total_break_minutes: by_staff.reduce((a, r) => a + (r.break_minutes || 0), 0),
     total_break_over_minutes: by_staff.reduce((a, r) => a + (r.break_over_minutes || 0), 0),
@@ -301,7 +342,10 @@ router.post('/timesheets/gsheet', requireRole(ROLES.REPORTS), async (req, res) =
 router.get('/timesheets/detail', requireRole(ROLES.REPORTS), (req, res) => {
   const canSeeAll = userSeesAll(req);
   const { ids, locId } = scope(req);
-  const { start, end } = dateRange(req);
+  // Snap to whole Sat–Fri workweeks so weekly OT on the printout matches the main report.
+  const req0 = dateRange(req);
+  const start = tsSatWeekStart(req0.start), end = tsAddDays(tsSatWeekStart(req0.end), 6);
+  const detailOtRule = { ot_after_h: 8, dt_after_h: 12, ot_mult: TS_OT_MULT, dt_mult: TS_DT_MULT, weekly_ot_after_h: 40, seventh_day: true, workweek: 'Sat–Fri' };
 
   // Which staff to print: everyone who clocked completed time at the SELECTED store (when one
   // store is in scope), or everyone in scope (no store picked — a see-all viewer's "all
@@ -316,7 +360,7 @@ router.get('/timesheets/detail', requireRole(ROLES.REPORTS), (req, res) => {
   } else if (locId) {
     userIds = db.prepare(`SELECT DISTINCT user_id FROM time_entries
       WHERE work_date>=? AND work_date<=? AND worked_minutes IS NOT NULL AND location_id=?`).all(start, end, locId).map(r => r.user_id);
-    if (!userIds.length) return res.json({ start, end, location_id: Number(locId), generated_at: new Date().toISOString(), ot_rule: { ot_after_h: 8, dt_after_h: 12, ot_mult: TS_OT_MULT, dt_mult: TS_DT_MULT }, staff: [] });
+    if (!userIds.length) return res.json({ start, end, requested_start: req0.start, requested_end: req0.end, snapped: req0.start !== start || req0.end !== end, location_id: Number(locId), generated_at: new Date().toISOString(), ot_rule: detailOtRule, staff: [] });
   }
 
   const conds = ['t.work_date>=?', 't.work_date<=?', 't.worked_minutes IS NOT NULL'], args = [start, end];
@@ -357,36 +401,49 @@ router.get('/timesheets/detail', requireRole(ROLES.REPORTS), (req, res) => {
 
   const staff = [...byUser.values()].map(u => {
     const rate = u.hourly_rate || 0;
-    const days = [...u.days.values()].sort((a, b) => a.date.localeCompare(b.date)).map(day => {
-      const sp = tsDaySplit(day.min);
+    const allDays = [...u.days.values()].sort((a, b) => a.date.localeCompare(b.date));
+    // Group the person's days into Sat–Fri workweeks; OT/DT (daily + weekly-40 + 7th-day) are computed
+    // PER WEEK, so each printed sheet shows a per-week subtotal and the grand total is their sum.
+    const weekMap = new Map();
+    for (const day of allDays) { const wk = tsSatWeekStart(day.date); if (!weekMap.has(wk)) weekMap.set(wk, []); weekMap.get(wk).push(day); }
+    const weeks = [...weekMap.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([wk, wdays]) => {
+      const daysMap = {}; for (const day of wdays) daysMap[day.date] = day.min;
+      const sp = tsWeekSplit(daysMap);
+      const wkMin = wdays.reduce((a, d) => a + d.min, 0);
       const gross = tsHrs(sp.reg) * rate + tsHrs(sp.ot) * rate * TS_OT_MULT + tsHrs(sp.dt) * rate * TS_DT_MULT;
-      return {
+      const dayRows = wdays.map(day => ({
         date: day.date, dow: day.dow, entries: day.entries,
         break_min: day.entries.reduce((a, e) => a + e.break_min, 0),
         break_over: day.entries.reduce((a, e) => a + e.break_over, 0),
-        hours: tsHrs(day.min), reg_hours: tsHrs(sp.reg), ot_hours: tsHrs(sp.ot), dt_hours: tsHrs(sp.dt),
-        gross: Math.round(gross * 100) / 100,
+        hours: tsHrs(day.min),
+      }));
+      return {
+        week_start: wk, week_end: tsAddDays(wk, 6), days: dayRows,
+        totals: {
+          days: wdays.length, hours: tsHrs(wkMin), reg_hours: tsHrs(sp.reg), ot_hours: tsHrs(sp.ot), dt_hours: tsHrs(sp.dt),
+          break_min: dayRows.reduce((a, d) => a + d.break_min, 0), break_over: dayRows.reduce((a, d) => a + d.break_over, 0),
+          gross: Math.round(gross * 100) / 100,
+        },
       };
     });
-    const t = days.reduce((a, d) => ({
-      min: a.min + Math.round(d.hours * 60), reg: a.reg + d.reg_hours, ot: a.ot + d.ot_hours, dt: a.dt + d.dt_hours,
-      gross: a.gross + d.gross, bmin: a.bmin + d.break_min, bover: a.bover + d.break_over,
-    }), { min: 0, reg: 0, ot: 0, dt: 0, gross: 0, bmin: 0, bover: 0 });
+    const T = weeks.reduce((a, w) => ({
+      min: a.min + Math.round(w.totals.hours * 60), reg: a.reg + w.totals.reg_hours, ot: a.ot + w.totals.ot_hours, dt: a.dt + w.totals.dt_hours,
+      gross: a.gross + w.totals.gross, bmin: a.bmin + w.totals.break_min, bover: a.bover + w.totals.break_over, days: a.days + w.totals.days,
+    }), { min: 0, reg: 0, ot: 0, dt: 0, gross: 0, bmin: 0, bover: 0, days: 0 });
     return {
       user_id: u.user_id, name: u.name, role: u.role, role_label: u.role_label, employee_code: u.employee_code,
-      hourly_rate: rate, locations: [...u.locs].sort(), days,
+      hourly_rate: rate, locations: [...u.locs].sort(), weeks,
       totals: {
-        days: days.length, hours: Math.round(t.min / 60 * 100) / 100,
-        reg_hours: Math.round(t.reg * 100) / 100, ot_hours: Math.round(t.ot * 100) / 100, dt_hours: Math.round(t.dt * 100) / 100,
-        break_min: t.bmin, break_over: t.bover, gross: Math.round(t.gross * 100) / 100,
+        days: T.days, hours: Math.round(T.min / 60 * 100) / 100,
+        reg_hours: Math.round(T.reg * 100) / 100, ot_hours: Math.round(T.ot * 100) / 100, dt_hours: Math.round(T.dt * 100) / 100,
+        break_min: T.bmin, break_over: T.bover, gross: Math.round(T.gross * 100) / 100,
       },
     };
   }).sort((a, b) => a.name.localeCompare(b.name));
 
   res.json({
-    start, end, location_id: locId ? Number(locId) : null, generated_at: new Date().toISOString(),
-    ot_rule: { ot_after_h: 8, dt_after_h: 12, ot_mult: TS_OT_MULT, dt_mult: TS_DT_MULT },
-    staff,
+    start, end, requested_start: req0.start, requested_end: req0.end, snapped: req0.start !== start || req0.end !== end,
+    location_id: locId ? Number(locId) : null, generated_at: new Date().toISOString(), ot_rule: detailOtRule, staff,
   });
 });
 
