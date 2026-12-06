@@ -5274,10 +5274,15 @@ async function renderLocTimeClock() {
       <div class="week-nav"><button class="btn sm ghost" id="tcPrev">‹ Prev</button><button class="btn sm ghost" id="tcToday">Today</button><button class="btn sm ghost" id="tcNext">Next ›</button><input type="date" id="tcDatePick" class="wk-datepick" value="${data.date}" title="Jump to a date"></div>
       <div class="week-label">${wd} <strong>${fmtDay(data.date)}</strong>, ${data.date.slice(0, 4)}</div>
       <div style="display:flex;gap:.4rem">
+        <button class="btn sm ghost" id="tcHistoryToggle" title="See who adjusted the time clock on this day">🕑 ${S.tcHistoryOpen ? 'Hide history' : 'Adjustment history'}</button>
         <a class="btn sm ghost" href="${shiftBoardUrl(loc.name)}" target="_blank" rel="noopener" title="Full-screen TV board of today's scheduled staff + clock/break status">📺 Shift Board (TV)</a>
         <a class="btn sm" href="/clock" target="_blank" rel="noopener">⏱ Open clock kiosk</a>
       </div>
     </div>
+    ${S.tcHistoryOpen ? `<div class="section" style="margin:.2rem 0 .7rem;border:1px solid var(--line);border-radius:12px;padding:.7rem .9rem;background:var(--surface,#fff)">
+      <h3 style="margin:0 0 .5rem;font-size:1rem">🕑 Adjustment history — ${wd} ${fmtDay(data.date)}</h3>
+      <div id="tcHistoryBody"><p class="sub" style="color:var(--muted);margin:0">Loading…</p></div>
+    </div>` : ''}
     <div class="tc-summary">
       <span class="badge ok">${sm.on_clock} on the clock</span>
       ${sm.on_break ? `<span class="badge low">☕ ${sm.on_break} on break</span>` : ''}
@@ -5303,6 +5308,8 @@ async function renderLocTimeClock() {
   $('tcNext').onclick = () => go(addDaysIso(data.date, 1));
   $('tcToday').onclick = () => go(data.today || fmtLocalIso(new Date()));
   if ($('tcDatePick')) $('tcDatePick').onchange = (e) => { const v = e.target.value; if (/^\d{4}-\d{2}-\d{2}$/.test(v)) go(v); };
+  if ($('tcHistoryToggle')) $('tcHistoryToggle').onclick = () => { S.tcHistoryOpen = !S.tcHistoryOpen; renderLocTimeClock(); };
+  if (S.tcHistoryOpen) loadTcHistory(loc.id, data.date);
   // Live name search: hide staff whose name/code doesn't match, in the DOM (no re-fetch),
   // so focus and speed are kept. The query lives in S.tcSearch so it survives the board's
   // 20s auto-refresh re-render (which re-applies it below).
@@ -5412,6 +5419,62 @@ async function renderLocTimeClock() {
     if (document.activeElement && ['tcNameSearch', 'tcDatePick'].includes(document.activeElement.id)) { S._tcTimer = setTimeout(tcTick, 20000); return; } // mid-search / picking a date → don't steal focus
     renderLocTimeClock();   // re-render (and reschedule its own timer)
   }, 20000);
+}
+
+// Turn one audit-trail row into a plain-language description of the change made.
+function tcHistoryPhrase(e) {
+  const who = e.staff_name ? `<strong>${esc(e.staff_name)}</strong>` : 'a staffer';
+  const d = e.detail || {};
+  const hrs = (m) => { m = Math.max(0, Math.round(m || 0)); return m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ' ' + (m % 60) + 'm' : ''}` : `${m}m`; };
+  const span = (a, b) => `${esc(a)}${b ? '–' + esc(b) : ''}`;
+  let txt;
+  switch (e.action) {
+    case 'time_adjust': txt = `set ${who}'s hours to <strong>${hrs(d.adjusted_minutes)}</strong>`; break;
+    case 'time_adjust_clear': txt = `cleared the hours adjustment on ${who} (back to clocked)`; break;
+    case 'time_entry_edit': {
+      const p = [];
+      if (d.assigned_hours) p.push(`scheduled ${esc(String(d.assigned_hours).replace('-', '–'))}`);
+      if (d.clock_in != null) p.push(`clock-in ${esc(d.clock_in)}`);
+      if (d.clock_out !== undefined) p.push(`clock-out ${d.clock_out ? esc(d.clock_out) : '—'}`);
+      txt = `edited ${who}'s entry${p.length ? ` (${p.join(', ')})` : ''}`; break;
+    }
+    case 'time_entry_create': txt = `added a time entry for ${who}${d.clock_in ? ` (${span(d.clock_in, d.clock_out)})` : ''}`; break;
+    case 'time_entry_delete': txt = `deleted ${who}'s time entry`; break;
+    case 'time_entry_restore': txt = `restored ${who}'s deleted time entry`; break;
+    case 'break_record_add': txt = `recorded a ${d.minutes || 0}-min break for ${who}${d.start ? ` (${span(d.start, d.end)})` : ''}`; break;
+    case 'break_record_edit': txt = `edited a break on ${who} (${d.minutes || 0} min)`; break;
+    case 'break_record_remove': txt = `removed a break on ${who}`; break;
+    case 'shift_break_add': txt = `added a scheduled break for ${who}${d.start_time ? ` at ${esc(d.start_time)}` : ''}`; break;
+    case 'shift_break_remove': txt = `removed a scheduled break for ${who}${d.start_time ? ` at ${esc(d.start_time)}` : ''}`; break;
+    case 'ot_approve': txt = `approved overtime for ${who}`; break;
+    case 'ot_reject': txt = `rejected overtime for ${who}`; break;
+    case 'ot_revoke': txt = `revoked an overtime approval for ${who}`; break;
+    case 'overrun_approved': txt = `approved extra hours for ${who} (kept working past shift end)`; break;
+    case 'overrun_forced_out': txt = `clocked ${who} out (declined extra hours)`; break;
+    case 'overrun_extended': txt = `added ${hrs(d.added_minutes)} to ${who}'s shift`; break;
+    default: txt = `changed ${who}'s time entry`;
+  }
+  if (d && d.note) txt += ` — <em style="color:var(--muted)">“${esc(d.note)}”</em>`;
+  else if (d && d.reason) txt += ` — <em style="color:var(--muted)">“${esc(d.reason)}”</em>`;
+  return txt;
+}
+
+// Load + render the day's Time Clock change history (who adjusted what) into the board panel.
+async function loadTcHistory(locId, date) {
+  const host = $('tcHistoryBody'); if (!host) return;
+  try {
+    const d = await api(`/timeclock/audit?location_id=${locId}&date=${encodeURIComponent(date)}`);
+    const items = d.entries || [];
+    if (!items.length) { host.innerHTML = '<p class="sub" style="color:var(--muted);margin:0">No time-clock changes recorded for this day.</p>'; return; }
+    host.innerHTML = `<ul style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.35rem">
+      ${items.map(e => `<li style="font-size:.86rem;line-height:1.35">
+        <span style="color:var(--muted);white-space:nowrap">${esc(e.when)}</span> · <strong>${esc(e.actor_name)}</strong>${e.actor_role ? ` <span class="badge gray" style="font-size:.66rem">${esc(roleLabel(e.actor_role))}</span>` : ''} ${tcHistoryPhrase(e)}
+      </li>`).join('')}
+    </ul>
+    <p class="sub" style="color:var(--muted);margin:.5rem 0 0;font-size:.74rem">${items.length} change${items.length === 1 ? '' : 's'} on this day · who made each edit, from the audit trail.</p>`;
+  } catch (err) {
+    host.innerHTML = `<p class="sub" style="color:var(--out);margin:0">Couldn’t load the history: ${esc(err.message || 'error')}</p>`;
+  }
 }
 
 // Bi-weekly pay periods are two Sat–Fri weeks, anchored to a fixed Saturday

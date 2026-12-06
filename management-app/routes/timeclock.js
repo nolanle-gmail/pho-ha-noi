@@ -1000,7 +1000,7 @@ router.post('/overrun/:id/approve', requireRole(ROLES.MANAGE), (req, res) => {
   if (!e) return res.status(404).json({ error: 'Time entry not found.' });
   if (!ownsLocation(req, e.location_id)) return res.status(403).json({ error: 'Not your location.' });
   db.prepare(`UPDATE time_entries SET overrun_decision='approved', overrun_decided_by=?, overrun_decided_at=datetime('now') WHERE id=?`).run(req.user.id, e.id);
-  auditLog(req, 'overrun_approved', 'user', e.user_id, { time_entry_id: e.id });
+  auditLog(req, 'overrun_approved', 'user', e.user_id, { time_entry_id: e.id, location_id: e.location_id, work_date: e.work_date });
   try { notify(req.user.id, e.user_id, 'Extra hours approved', `Your manager approved you to keep working past your scheduled end. Please clock out when you finish.`); } catch { /* */ }
   res.json({ success: true });
 });
@@ -1015,7 +1015,7 @@ router.post('/overrun/:id/force-out', requireRole(ROLES.MANAGE), (req, res) => {
   db.prepare(`UPDATE time_entries SET clock_out=?, worked_minutes=?, overrun_decision='forced', overrun_decided_by=?, overrun_decided_at=datetime('now') WHERE id=?`)
     .run(now.toISOString(), worked, req.user.id, e.id);
   closeOpenBreaks(e.id, now.toISOString());   // if forced out while on break, close it
-  auditLog(req, 'overrun_forced_out', 'user', e.user_id, { time_entry_id: e.id, worked_minutes: worked });
+  auditLog(req, 'overrun_forced_out', 'user', e.user_id, { time_entry_id: e.id, worked_minutes: worked, location_id: e.location_id, work_date: e.work_date });
   try { notify(req.user.id, e.user_id, 'Clocked out by a manager', `You didn’t clock out after your shift, so a manager clocked you out. Please check with them about the extra time for your timesheet.`); } catch { /* */ }
   res.json({ success: true, worked_minutes: worked });
 });
@@ -1032,7 +1032,7 @@ router.post('/overrun/:id/extend', requireRole(ROLES.MANAGE), (req, res) => {
   const extra = (Number(e.overrun_extra_min) || 0) + mins;
   // Reset the nudge flag so they get a fresh reminder near the new end time.
   db.prepare(`UPDATE time_entries SET overrun_extra_min=?, overrun_notified=0 WHERE id=?`).run(extra, e.id);
-  auditLog(req, 'overrun_extended', 'user', e.user_id, { time_entry_id: e.id, added_minutes: mins, total_extra_minutes: extra });
+  auditLog(req, 'overrun_extended', 'user', e.user_id, { time_entry_id: e.id, added_minutes: mins, total_extra_minutes: extra, location_id: e.location_id, work_date: e.work_date });
   try { notify(req.user.id, e.user_id, 'Extra time added to your shift', `Your manager added ${fmtDurMin(mins)} to today’s shift — please clock out by the new end time.`); } catch { /* */ }
   res.json({ success: true, added_minutes: mins, extra_min: extra });
 });
@@ -1318,7 +1318,7 @@ router.post('/trash/:id/restore', requireRole(ROLES.MANAGE), (req, res) => {
     db.prepare(`DELETE FROM time_entry_trash WHERE id=?`).run(t.id);
     db.exec('COMMIT');
   } catch (err) { try { db.exec('ROLLBACK'); } catch { /* noop */ } return res.status(500).json({ error: 'Could not restore the entry — please try again.' }); }
-  auditLog(req, 'time_entry_restore', 'user', row.user_id, { time_entry_id: row.id, trash_id: t.id, work_date: row.work_date });
+  auditLog(req, 'time_entry_restore', 'user', row.user_id, { time_entry_id: row.id, trash_id: t.id, work_date: row.work_date, location_id: row.location_id });
   res.json({ success: true, entry_id: row.id });
 });
 
@@ -1395,7 +1395,7 @@ router.put('/entry/:id', requireRole(ROLES.MANAGE), (req, res) => {
     db.exec('COMMIT');
   } catch (err) { db.exec('ROLLBACK'); return res.status(500).json({ error: 'Could not update the entry.' }); }
 
-  auditLog(req, 'time_entry_edit', 'user', e.user_id, { time_entry_id: e.id, assigned_hours: hasHours ? `${start}-${end}` : undefined, clock_in: b.clock_in, clock_out: b.clock_out });
+  auditLog(req, 'time_entry_edit', 'user', e.user_id, { time_entry_id: e.id, location_id: e.location_id, work_date: e.work_date, assigned_hours: hasHours ? `${start}-${end}` : undefined, clock_in: b.clock_in, clock_out: b.clock_out });
   try {
     const parts = [];
     if (hasHours) parts.push(`your hours were set to ${start}–${end}`);
@@ -1520,7 +1520,7 @@ router.post('/entry/:id/break', requireRole(ROLES.MANAGE), (req, res) => {
   if (c.error) return res.status(400).json({ error: c.error });
   const info = db.prepare(`INSERT INTO time_entry_breaks (time_entry_id, user_id, location_id, break_out_at, break_in_at, minutes, over_limit_min) VALUES (?,?,?,?,?,?,?)`)
     .run(e.id, e.user_id, e.location_id, c.break_out_at, c.break_in_at, c.minutes, c.over_limit_min);
-  auditLog(req, 'break_record_add', 'user', e.user_id, { time_entry_id: e.id, start: toHHMM(tz, c.break_out_at), end: toHHMM(tz, c.break_in_at), minutes: c.minutes });
+  auditLog(req, 'break_record_add', 'user', e.user_id, { time_entry_id: e.id, location_id: e.location_id, work_date: e.work_date, start: toHHMM(tz, c.break_out_at), end: toHHMM(tz, c.break_in_at), minutes: c.minutes });
   try { notify(req.user.id, e.user_id, 'A break was recorded on your hours', `A manager recorded a ${c.minutes}-minute break on your ${e.work_date} shift (you didn’t punch out for it). Your worked hours are unchanged.`); } catch { /* */ }
   res.json({ success: true, id: Number(info.lastInsertRowid), start: toHHMM(tz, c.break_out_at), end: toHHMM(tz, c.break_in_at), minutes: c.minutes, over_min: c.over_limit_min });
 });
@@ -1534,17 +1534,17 @@ router.put('/entry/:id/break/:bid', requireRole(ROLES.MANAGE), (req, res) => {
   const c = computeBreakTimes(e, tz, String((req.body || {}).start || '').slice(0, 5), String((req.body || {}).end || '').slice(0, 5));
   if (c.error) return res.status(400).json({ error: c.error });
   db.prepare(`UPDATE time_entry_breaks SET break_out_at=?, break_in_at=?, minutes=?, over_limit_min=? WHERE id=?`).run(c.break_out_at, c.break_in_at, c.minutes, c.over_limit_min, b.id);
-  auditLog(req, 'break_record_edit', 'user', e.user_id, { time_entry_id: e.id, break_id: b.id, minutes: c.minutes });
+  auditLog(req, 'break_record_edit', 'user', e.user_id, { time_entry_id: e.id, location_id: e.location_id, work_date: e.work_date, break_id: b.id, minutes: c.minutes });
   res.json({ success: true, id: b.id, start: toHHMM(tz, c.break_out_at), end: toHHMM(tz, c.break_in_at), minutes: c.minutes, over_min: c.over_limit_min });
 });
 router.delete('/entry/:id/break/:bid', requireRole(ROLES.MANAGE), (req, res) => {
-  const e = db.prepare(`SELECT id, location_id, user_id FROM time_entries WHERE id=?`).get(req.params.id);
+  const e = db.prepare(`SELECT id, location_id, user_id, work_date FROM time_entries WHERE id=?`).get(req.params.id);
   if (!e) return res.status(404).json({ error: 'Time entry not found.' });
   if (!ownsLocation(req, e.location_id)) return res.status(403).json({ error: 'Not your location.' });
   const b = db.prepare(`SELECT id FROM time_entry_breaks WHERE id=? AND time_entry_id=?`).get(req.params.bid, e.id);
   if (!b) return res.status(404).json({ error: 'Break not found on this entry.' });
   db.prepare(`DELETE FROM time_entry_breaks WHERE id=?`).run(b.id);
-  auditLog(req, 'break_record_remove', 'user', e.user_id, { time_entry_id: e.id, break_id: b.id });
+  auditLog(req, 'break_record_remove', 'user', e.user_id, { time_entry_id: e.id, location_id: e.location_id, work_date: e.work_date, break_id: b.id });
   res.json({ success: true });
 });
 
@@ -1860,8 +1860,48 @@ router.put('/adjust', requireRole(ROLES.MANAGE), (req, res) => {
     VALUES (?,?,?,?,?,?)
     ON CONFLICT(location_id, user_id, work_date) DO UPDATE SET adjusted_minutes=excluded.adjusted_minutes, note=excluded.note, adjusted_by=excluded.adjusted_by, adjusted_at=datetime('now')`)
     .run(locId, userId, date, mins, note, req.user.id);
-  auditLog(req, 'time_adjust', 'user', userId, { location_id: locId, work_date: date, adjusted_minutes: mins });
+  auditLog(req, 'time_adjust', 'user', userId, { location_id: locId, work_date: date, adjusted_minutes: mins, note });
   res.json({ success: true, adjusted_minutes: mins });
+});
+
+// ── Time Clock change history ─────────────────────────────────────────────────
+// "Who adjusted the time clock?" — a plain-language audit trail for ONE location on ONE day, read
+// from audit_log. Covers the hours Adjust, edited clock times, manually added / deleted / restored
+// entries, break edits, OT approvals and overrun decisions. Each row carries who did it (actor), the
+// staffer it was about, when, and the change detail. Scoped to a manager's accessible location.
+const TC_AUDIT_ACTIONS = ['time_adjust', 'time_adjust_clear', 'time_entry_edit', 'time_entry_create',
+  'time_entry_delete', 'time_entry_restore', 'break_record_add', 'break_record_edit', 'break_record_remove',
+  'shift_break_add', 'shift_break_remove', 'ot_approve', 'ot_reject', 'ot_revoke',
+  'overrun_approved', 'overrun_forced_out', 'overrun_extended'];
+router.get('/audit', requireRole(ROLES.MANAGE), (req, res) => {
+  const locId = parseInt(req.query.location_id, 10);
+  if (!Number.isFinite(locId)) return res.status(400).json({ error: 'location_id is required.' });
+  if (!ownsLocation(req, locId)) return res.status(403).json({ error: 'Not your location.' });
+  const date = validDate(req.query.date);
+  if (!date) return res.status(400).json({ error: 'A valid date (YYYY-MM-DD) is required.' });
+  const tz = locTz(locId);
+  const whenFmt = (iso) => { try { return new Intl.DateTimeFormat('en-US', { timeZone: tz, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(String(iso).replace(' ', 'T') + 'Z')); } catch { return iso; } };
+  const ph = TC_AUDIT_ACTIONS.map(() => '?').join(',');
+  const rows = db.prepare(`
+    SELECT a.id, a.action, a.entity_id AS staff_id, a.detail, a.created_at,
+           actor.name AS actor_name, actor.role AS actor_role,
+           staff.name AS staff_name, staff.employee_code AS staff_code
+    FROM audit_log a
+    LEFT JOIN users actor ON actor.id=a.user_id
+    LEFT JOIN users staff ON staff.id=a.entity_id
+    WHERE a.action IN (${ph})
+      AND json_extract(a.detail, '$.location_id')=?
+      AND json_extract(a.detail, '$.work_date')=?
+    ORDER BY a.id DESC LIMIT 500`).all(...TC_AUDIT_ACTIONS, locId, date);
+  const entries = rows.map(r => {
+    let d = null; try { d = r.detail ? JSON.parse(r.detail) : null; } catch { /* */ }
+    return {
+      id: r.id, action: r.action, staff_id: r.staff_id, staff_name: r.staff_name || null, staff_code: r.staff_code || null,
+      actor_name: r.actor_name || 'System', actor_role: r.actor_role || null,
+      detail: d, when: whenFmt(r.created_at), created_at: r.created_at,
+    };
+  });
+  res.json({ location_id: locId, date, entries });
 });
 
 // Sign off a person's total hours for a period (day / week / month).

@@ -2576,6 +2576,19 @@ a UA **`margin-bottom`** that inflated the flex line and pushed the control a fe
 `align-items:center`; zeroing it (`.wk-datepick { margin:0 }`) plus a matching height makes the picker sit
 exactly level with the buttons and the day label (SW **v282**).
 
+**Adjustment history — who changed the time clock (2026-12-06).** A **🕑 Adjustment history** button on
+the Time Clock board opens a **per-day panel** showing, in plain language, **who made each change and when**:
+the hours **Adjust** (e.g. "Harry set Employee One's hours to 8h — 'rounded to 8h for payroll'"), edited
+**clock in/out** times, manually **added / deleted / restored** entries, **break** edits, **OT approvals**
+and **overrun** decisions — each with the actor (name + role), the staffer it was about, the timestamp (store
+tz) and the change detail (incl. any note). It reads the durable audit trail (`audit_log`) via
+`GET /api/timeclock/audit?location_id&date` (`MANAGE` cap, location-scoped), filtered with `json_extract`
+on the entry's `location_id` + `work_date`. To make the filter reliable, the time-clock `auditLog()` writes
+(edit, restore, break add/edit/remove, overrun approve/force/extend) were enriched to always record
+`location_id` + `work_date` (adjust/create/delete/OT already did). Panel reuses the board's date picker, so
+it always reflects the day on screen; it's forward-looking (changes made before this shipped that lacked the
+location/date fields won't appear). Management SW **v283**.
+
 **Clock-out time safeguard — no more phantom ~24-hour entries (2026-12-03).** When a manager enters
 or Adjusts a clock-out as an `HH:MM` time, the system has to decide whether it's "later today" or
 "early the next morning" (a genuine overnight shift). It rolls to the next day **only** when the clock-out

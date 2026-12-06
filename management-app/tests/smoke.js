@@ -1220,6 +1220,40 @@ const check = (name, ok, detail = '') => {
       _cdb.prepare("DELETE FROM users WHERE id=?").run(clU);
     }
 
+    // ── Time Clock change history: who adjusted the time clock on a day ──
+    {
+      const _hdb = require('../db/database');
+      const hName = 'ZZ History Staff';
+      _hdb.prepare("DELETE FROM users WHERE name=?").run(hName);
+      const hU = Number(_hdb.prepare("INSERT INTO users (name, role, location_id, is_active, email, password_hash, employee_code) VALUES (?, 'server', ?, 1, ?, 'x', ?)")
+        .run(hName, loc1, 'zzhist+' + Date.now() + '@x.invalid', 'ZZHI' + String(Date.now()).slice(-6)).lastInsertRowid);
+      const hDate = bToday;
+      const hEntry = Number(_hdb.prepare("INSERT INTO time_entries (user_id, location_id, work_date, clock_in, clock_out, worked_minutes, scheduled_minutes) VALUES (?,?,?,?,?,?,480)")
+        .run(hU, loc1, hDate, new Date(Date.now() - 8 * 3600000).toISOString(), new Date(Date.now() - 1 * 3600000).toISOString(), 420).lastInsertRowid);
+      // Owner makes two changes: a rounding adjust, and an assigned-hours edit on the entry.
+      const ar = await fetch(base + '/api/timeclock/adjust', { method: 'PUT', headers: H(token), body: JSON.stringify({ location_id: loc1, user_id: hU, work_date: hDate, adjusted_minutes: 465, note: 'rounded up' }) });
+      check('history setup: hours adjust saved', ar.ok, 'status=' + ar.status);
+      await fetch(base + `/api/timeclock/entry/${hEntry}`, { method: 'PUT', headers: H(token), body: JSON.stringify({ start_time: '09:00', end_time: '17:00' }) });
+      const hist = await j(await fetch(base + `/api/timeclock/audit?location_id=${loc1}&date=${hDate}`, { headers: H(token) }));
+      const adj = (hist.entries || []).find(e => e.action === 'time_adjust' && e.staff_id === hU);
+      check('audit history lists the hours adjustment — who, staffer, value & note', !!adj && !!adj.actor_name && adj.staff_name === hName
+        && adj.detail && adj.detail.adjusted_minutes === 465 && adj.detail.note === 'rounded up', JSON.stringify(adj && { actor: adj.actor_name, staff: adj.staff_name, min: adj.detail && adj.detail.adjusted_minutes }));
+      check('audit history includes the entry edit (enriched with location+date)', (hist.entries || []).some(e => e.action === 'time_entry_edit' && e.staff_id === hU), JSON.stringify((hist.entries || []).map(e => e.action)));
+      check('audit history echoes the requested day', hist.date === hDate && hist.location_id === loc1);
+      const hForbid = await fetch(base + `/api/timeclock/audit?location_id=${loc1}&date=${hDate}`, { headers: H(emp.token) });
+      check('audit history requires the manage cap (employee 403)', hForbid.status === 403, 'status=' + hForbid.status);
+      // Cleanup (the entry edit messages the staffer → clear message_recipients before the user).
+      const hMsgs = _hdb.prepare("SELECT message_id FROM message_recipients WHERE user_id=?").all(hU).map(r => r.message_id);
+      _hdb.prepare("DELETE FROM message_recipients WHERE user_id=?").run(hU);
+      for (const mid of hMsgs) { try { _hdb.prepare("DELETE FROM messages WHERE id=?").run(mid); } catch { /* shared message */ } }
+      _hdb.prepare("DELETE FROM audit_log WHERE entity_id=?").run(hU);
+      _hdb.prepare("DELETE FROM time_adjustments WHERE user_id=?").run(hU);
+      _hdb.prepare("DELETE FROM time_entry_breaks WHERE time_entry_id=?").run(hEntry);
+      _hdb.prepare("DELETE FROM time_entries WHERE user_id=?").run(hU);
+      _hdb.prepare("DELETE FROM shifts WHERE user_id=?").run(hU);
+      _hdb.prepare("DELETE FROM users WHERE id=?").run(hU);
+    }
+
     // ── Worked-hours end-of-day sign-off (confirm / dispute / reminder + kiosk popups) ──────────
     // Use a plain employee (not a manage-cap leader) so a dispute has a distinct manager to message.
     const tmc2 = require('../routes/timeclock');
