@@ -292,6 +292,19 @@ function notifyLeaders(locId, staffId, subject, body) {
     try { notify(staffId, lid, subject, body); } catch { /* best effort */ }
   }
 }
+
+// Raise a Time Clock board warning (late clock-in / short shift) for a location's managers to see on the
+// board, AND archive it to the ops Alerts Log (Reports → Alerts Log) the moment it's raised — so the
+// incident stays pullable for a later performance review / audit even after the board is auto-cleared at
+// the end of the day (sweepClearBoardAlerts). The board query shows only unresolved rows; the Alerts Log
+// keeps the durable copy regardless of how a row is later cleared (manual Resolve or the nightly sweep).
+const BOARD_ALERT_TYPE = { late: 'Late clock-in', short_shift: 'Short shift' };
+function boardAlert(locId, staffId, kind, message, timeEntryId) {
+  db.prepare(`INSERT INTO staff_alerts (location_id, user_id, kind, message, time_entry_id) VALUES (?,?,?,?,?)`)
+    .run(locId, staffId, kind, message, timeEntryId == null ? null : timeEntryId);
+  try { logOpsAlert({ category: 'timeclock', type: BOARD_ALERT_TYPE[kind] || kind, locationId: locId, staffId, subject: message, body: message }); }
+  catch { /* best effort — the board warning matters more than the log row */ }
+}
 // Resolve location + staff + today's schedule + any open entry for a kiosk request.
 function clockContext(slug, code) {
   const loc = locBySlug(slug); if (!loc) return { err: 404, msg: 'Unknown location.' };
@@ -461,7 +474,7 @@ router.post('/kiosk/:slug/punch', kioskThrottle, (req, res) => {
     const info = db.prepare(`INSERT INTO time_entries (user_id, location_id, work_date, clock_in, scheduled_minutes, late_minutes, opened_by) VALUES (?,?,?,?,?,?,?)`)
       .run(staff.id, loc.id, date, now.toISOString(), sched, late, staff.id);
     savePunchPhoto(info.lastInsertRowid, 'in', req.body && req.body.photo);
-    if (late > 0) db.prepare(`INSERT INTO staff_alerts (location_id, user_id, kind, message, time_entry_id) VALUES (?,?,?,?,?)`).run(loc.id, staff.id, 'late', `${staff.name} clocked in ${fmtDurMin(late)} late.`, info.lastInsertRowid);
+    if (late > 0) boardAlert(loc.id, staff.id, 'late', `${staff.name} clocked in ${fmtDurMin(late)} late.`, info.lastInsertRowid);
     if (reason) {
       const why = { early: 'more than 30 minutes early', wrong_location: 'at a location they’re not scheduled at today', no_schedule: 'without being scheduled today', no_schedule_wrong_location: 'without being scheduled today, and at an unusual location' }[reason];
       notifyLeaders(loc.id, staff.id, 'Clock-in to review', `${staff.name} clocked in at ${locDisplay(loc.name)} ${why} (${localTime(tz, now)}). Please review it for their timesheet.`);
@@ -785,6 +798,27 @@ function sweepNoShows() {
   } catch (err) { console.error('no-show sweep failed:', err.message); }
 }
 
+// End-of-day board reset: once a store reaches the clear hour (11 PM local by default; TC_ALERT_CLEAR_HOUR
+// overrides), resolve every outstanding Time Clock warning so the board starts each day clean instead of
+// carrying yesterday's late/short-shift flags forever. The warnings are archived to the ops Alerts Log the
+// moment they're raised (see boardAlert), so clearing the board here never loses one — managers still pull
+// them up later from Reports → Alerts Log for a performance review / audit. Runs every 15 min and is
+// idempotent (only flips rows still unresolved). Per-store timezone, so "11 PM" is local to each location.
+function sweepClearBoardAlerts() {
+  try {
+    const h = parseInt(process.env.TC_ALERT_CLEAR_HOUR || '', 10);
+    const clearHour = Number.isFinite(h) ? h : 23;     // 11 PM local
+    const now = new Date();
+    const clear = db.prepare(`UPDATE staff_alerts SET resolved=1 WHERE location_id=? AND resolved=0`);
+    let cleared = 0;
+    for (const l of db.prepare(`SELECT id, timezone FROM locations`).all()) {
+      if (localMinutesOfDay(l.timezone || DEFAULT_TZ, now) < clearHour * 60) continue;   // not end of day there yet
+      cleared += clear.run(l.id).changes;
+    }
+    return cleared;
+  } catch (err) { console.error('board-alert clear sweep failed:', err.message); return 0; }
+}
+
 // Remind the assigned staff member ~10 minutes before a timed day task is due to START — a live in-app
 // alert AND a text to their phone. Fires once per task (guarded by task_assignments.reminded_at, which
 // is reset when the task's time or assignee changes). Only for today's timed, not-yet-done tasks.
@@ -899,8 +933,7 @@ router.post('/punch', requireRole(ROLES.MANAGE), (req, res) => {
     const info = db.prepare(`INSERT INTO time_entries (user_id, location_id, work_date, clock_in, scheduled_minutes, late_minutes, opened_by) VALUES (?,?,?,?,?,?,?)`)
       .run(staff.id, locId, date, now.toISOString(), sched, late, req.user.id);
     if (late > 0) {
-      db.prepare(`INSERT INTO staff_alerts (location_id, user_id, kind, message, time_entry_id) VALUES (?,?,?,?,?)`)
-        .run(locId, staff.id, 'late', `${staff.name} clocked in ${fmtDurMin(late)} late.`, info.lastInsertRowid);
+      boardAlert(locId, staff.id, 'late', `${staff.name} clocked in ${fmtDurMin(late)} late.`, info.lastInsertRowid);
     }
     auditLog(req, 'clock_in', 'user', staff.id, { location_id: locId, scheduled_minutes: sched, late_minutes: late });
     return res.json({ success: true, action: 'in', staff: staff.name, at: localTime(tz, now), scheduled_minutes: sched, late_minutes: late });
@@ -921,7 +954,7 @@ router.post('/punch', requireRole(ROLES.MANAGE), (req, res) => {
   closeOpenBreaks(open.id, now.toISOString());   // a manager clocking out someone on break closes it
   if (isShort) {
     const msg = `${staff.name} clocked out ${fmtDurMin(shortBy)} early — worked ${fmtDurMin(worked)} of ${fmtDurMin(sched)} scheduled.`;
-    db.prepare(`INSERT INTO staff_alerts (location_id, user_id, kind, message, time_entry_id) VALUES (?,?,?,?,?)`).run(locId, staff.id, 'short_shift', msg, open.id);
+    boardAlert(locId, staff.id, 'short_shift', msg, open.id);
   }
   auditLog(req, 'clock_out', 'user', staff.id, { location_id: locId, worked_minutes: worked, short: isShort ? 1 : 0 });
   return res.json({ success: true, action: 'out', staff: staff.name, at: localTime(tz, now), worked_minutes: worked, scheduled_minutes: sched,
@@ -2034,6 +2067,15 @@ module.exports.sweepNoShows = sweepNoShows;   // exported for tests/manual runs
 module.exports.startNoShowSweep = function startNoShowSweep() {
   sweepNoShows();
   const t = setInterval(sweepNoShows, 15 * 60 * 1000);
+  if (t.unref) t.unref();
+  return t;
+};
+module.exports.boardAlert = boardAlert;   // exported for tests/manual runs
+module.exports.sweepClearBoardAlerts = sweepClearBoardAlerts;   // exported for tests/manual runs
+// Auto-clear the Time Clock board's warning list at end of day (≥11 PM local): at startup, then every 15 min.
+module.exports.startBoardAlertClearSweep = function startBoardAlertClearSweep() {
+  sweepClearBoardAlerts();
+  const t = setInterval(sweepClearBoardAlerts, 15 * 60 * 1000);
   if (t.unref) t.unref();
   return t;
 };

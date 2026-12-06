@@ -1189,6 +1189,37 @@ const check = (name, ok, detail = '') => {
       _ldb.prepare("DELETE FROM users WHERE id=?").run(nsU);
     }
 
+    // ── Time Clock board warnings: archived to the Alerts Log on creation, auto-cleared at end of day ──
+    {
+      const _cdb = require('../db/database');
+      const tmcC = require('../routes/timeclock');
+      const clName = 'ZZ ClearAlert Staff';
+      _cdb.prepare("DELETE FROM users WHERE name=?").run(clName);
+      const clU = Number(_cdb.prepare("INSERT INTO users (name, role, location_id, is_active, email, password_hash, employee_code) VALUES (?, 'server', ?, 1, ?, 'x', ?)")
+        .run(clName, loc1, 'zzclear+' + Date.now() + '@x.invalid', 'ZZCL' + String(Date.now()).slice(-6)).lastInsertRowid);
+      // Raise a board warning the way a short shift does (also archives it to the Alerts Log).
+      tmcC.boardAlert(loc1, clU, 'short_shift', clName + ' clocked out 2h early.', null);
+      const raised = _cdb.prepare("SELECT * FROM staff_alerts WHERE user_id=? ORDER BY id DESC LIMIT 1").get(clU);
+      check('board warning is raised unresolved on the Time Clock board', !!raised && raised.resolved === 0 && raised.kind === 'short_shift');
+      const opsRow = _cdb.prepare("SELECT * FROM ops_alerts WHERE staff_id=? AND type='Short shift' ORDER BY id DESC LIMIT 1").get(clU);
+      check('board warning is archived to the Alerts Log the moment it is raised', !!opsRow && opsRow.category === 'timeclock' && opsRow.location_id === loc1,
+        JSON.stringify(opsRow && { cat: opsRow.category, loc: opsRow.location_id, type: opsRow.type }));
+      // Before the end-of-day clear hour → the sweep leaves the warning on the board.
+      process.env.TC_ALERT_CLEAR_HOUR = '25';   // impossible hour → never "end of day"
+      tmcC.sweepClearBoardAlerts();
+      check('board warning stays before the end-of-day clear hour', _cdb.prepare("SELECT resolved FROM staff_alerts WHERE id=?").get(raised.id).resolved === 0);
+      // End of day reached → the sweep resolves (clears) it from the board.
+      process.env.TC_ALERT_CLEAR_HOUR = '0';     // 00:00 → any time is past end of day
+      const clearedN = tmcC.sweepClearBoardAlerts();
+      delete process.env.TC_ALERT_CLEAR_HOUR;
+      check('end-of-day sweep auto-clears the board warning', _cdb.prepare("SELECT resolved FROM staff_alerts WHERE id=?").get(raised.id).resolved === 1 && clearedN >= 1, 'cleared=' + clearedN);
+      check('the archived Alerts Log copy survives the board clear', !!_cdb.prepare("SELECT 1 FROM ops_alerts WHERE id=?").get(opsRow.id));
+      // Cleanup.
+      _cdb.prepare("DELETE FROM ops_alerts WHERE staff_id=?").run(clU);
+      _cdb.prepare("DELETE FROM staff_alerts WHERE user_id=?").run(clU);
+      _cdb.prepare("DELETE FROM users WHERE id=?").run(clU);
+    }
+
     // ── Worked-hours end-of-day sign-off (confirm / dispute / reminder + kiosk popups) ──────────
     // Use a plain employee (not a manage-cap leader) so a dispute has a distinct manager to message.
     const tmc2 = require('../routes/timeclock');

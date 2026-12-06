@@ -122,6 +122,8 @@ if (require.main === module) {
   try { require('./routes/timeclock').startMissedBreakSweep(); } catch { /* optional */ }
   // Record no-shows (scheduled shift never worked) once the shift window is over; message leaders.
   try { require('./routes/timeclock').startNoShowSweep(); } catch { /* optional */ }
+  // Auto-clear the Time Clock board's warning list at end of day (~11 PM local); the warnings stay in the Alerts Log.
+  try { require('./routes/timeclock').startBoardAlertClearSweep(); } catch { /* optional */ }
   // Break-return reminders: nudge staff to clock back in once a break runs over the limit.
   try { require('./routes/timeclock').startBreakReturnSweep(); } catch { /* optional */ }
   // Day-task start reminders (notification + SMS ~5 min before a timed task is due to start).
