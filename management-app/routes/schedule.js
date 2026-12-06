@@ -39,7 +39,7 @@ router.get('/mine',
     if (!user) return res.status(401).json({ error: 'Unknown staff member.' });
     const kind = ['daily', 'weekly', 'biweekly', 'monthly'].includes(req.query.kind) ? req.query.kind : 'weekly';
     const { start, end } = schedPeriod(kind, req.query.anchor);
-    const rows = db.prepare(`SELECT s.id, s.shift_date, s.start_time, s.end_time, s.kind, s.all_day, s.leave_hours, l.name AS location_name
+    const rows = db.prepare(`SELECT s.id, s.shift_date, s.start_time, s.end_time, s.kind, s.all_day, s.leave_hours, s.color, l.name AS location_name
       FROM shifts s JOIN locations l ON l.id = s.location_id
       WHERE s.user_id=? AND s.shift_date BETWEEN ? AND ? AND s.published=1 ORDER BY s.shift_date, s.start_time IS NULL, s.start_time`).all(user.id, start, end);
     const jobsBy = db.prepare(`SELECT j.name, j.code, j.department FROM shift_jobs sj JOIN jobs j ON j.id = sj.job_id WHERE sj.shift_id=? ORDER BY j.name`);
@@ -78,7 +78,7 @@ router.get('/location',
     if (!loc) return res.status(404).json({ error: 'Location not found.' });
     const kind = ['daily', 'weekly', 'biweekly', 'monthly'].includes(req.query.kind) ? req.query.kind : 'weekly';
     const { start, end } = schedPeriod(kind, req.query.anchor);
-    const rows = db.prepare(`SELECT s.id, s.user_id, u.name AS user_name, u.role AS user_role, s.shift_date, s.start_time, s.end_time, s.kind, s.all_day, s.leave_hours, s.created_at, s.updated_at
+    const rows = db.prepare(`SELECT s.id, s.user_id, u.name AS user_name, u.role AS user_role, s.shift_date, s.start_time, s.end_time, s.kind, s.all_day, s.leave_hours, s.color, s.created_at, s.updated_at
       FROM shifts s JOIN users u ON u.id = s.user_id
       WHERE s.location_id=? AND s.shift_date BETWEEN ? AND ? AND s.published=1 ORDER BY s.shift_date, s.start_time IS NULL, s.start_time, u.name`).all(locId, start, end);
     const jobsBy = db.prepare(`SELECT j.name FROM shift_jobs sj JOIN jobs j ON j.id = sj.job_id WHERE sj.shift_id=? ORDER BY j.name`);

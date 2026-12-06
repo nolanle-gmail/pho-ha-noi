@@ -2797,7 +2797,11 @@ seven days):
   Olive, Amber, Orange, Red, Pink or Gray — to make a particular shift stand out however they like.
   The choice is stored on the shift (`shifts.color`, a palette key; null = by job) and the grid
   paints the block with it. Backend validates the key (anything unknown → null). `SCHED_COLORS` /
-  `shiftColor(s)` on the front end mirror `SHIFT_COLORS` / `normColor` on the server.
+  `shiftColor(s)` on the front end mirror `SHIFT_COLORS` / `normColor` on the server. The override
+  **carries through to what staff see** too — the published-schedule endpoints (`/schedule/mine`,
+  `/schedule/location`) return the colour, and the **Staff app** My Schedule + lead Team view paint
+  each shift with `shiftColor(s)` (override first, else the job colour), so a manager's colour shows
+  the same in both apps.
 - **Reassign a shift to a different staffer (2026-12-05).** When a scheduled person becomes
   unavailable, the manager no longer has to delete and re-add: editing an existing **work** shift now
   shows a **Staff dropdown** ("reassign to a different person"), pre-selected to the current staffer.
@@ -3447,6 +3451,16 @@ and the API is the real boundary (the UI just reflects it).
   extra store then shows up in their **Locations** list and opens like home across its
   detail tabs (Schedule, Day Tasks, Time Clock, Service, Floor Plan). Stored as
   `users.extra_location_ids`; a granted-but-unticked store stays **403**. (2026-11-25)
+    - **Reports span every store the manager works, not just home (2026-12-05).** A
+      location-scoped manager's **Reports** now cover their **home store plus every extra
+      store** granted above. The Reports tab shows a **Location** picker (only their own
+      stores) with an **"All my locations"** default — so they see all staff across both
+      stores at once, or narrow to one. Every report (Timesheets, Shift Detail, Attendance,
+      No-shows, Breaks, Sales, Payments, Analytics, Alerts Log, …) honours this. Under the
+      hood `reports.js scope(req)` returns the manager's full accessible set
+      (`accessibleLocationIds`) as an `IN (…)` filter instead of hard-coding their home
+      `location_id`; a `?location_id` they can't access is ignored (never widens scope), and
+      a see-all viewer is unchanged (every store, or the one they pick).
 - **Regional Manager & General Manager schedule everywhere.** Both are all-location
   roles, so they can now **view and schedule at every store** — fixed a gap where the
   schedule grid's edit controls only appeared for Owner/Admin-tier and a manager at their

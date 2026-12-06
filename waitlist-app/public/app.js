@@ -1311,6 +1311,15 @@ const canViewTeam = () => !!(S.user && Array.isArray(S.user.caps) && S.user.caps
 // colour in both apps. Hash → hue; the whole shift block takes this colour (white text).
 function jobHue(name) { let h = 0; const s = String(name || ''); for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h % 360; }
 function jobColor(name) { const h = jobHue(name); return { bg: `hsl(${h} 55% 40%)`, bd: `hsl(${h} 55% 30%)` }; }
+// A manager can override a shift's colour (shifts.color); keys mirror the console's SCHED_COLORS.
+const SCHED_COLORS = { purple: 275, blue: 215, teal: 185, green: 140, olive: 80, amber: 42, orange: 25, red: 5, pink: 330, gray: null };
+function schedColorByKey(k) {
+  if (!(k in SCHED_COLORS)) return null;
+  const h = SCHED_COLORS[k];
+  return h == null ? { bg: 'hsl(0 0% 45%)', bd: 'hsl(0 0% 35%)' } : { bg: `hsl(${h} 55% 40%)`, bd: `hsl(${h} 55% 30%)` };
+}
+// The colour to paint a scheduled shift: the manager's per-shift override if set, else the job colour.
+function shiftColor(s) { return (s && s.color && schedColorByKey(s.color)) || (s && s.jobs && s.jobs.length ? jobColor(s.jobs[0].name) : null); }
 
 // Read/unread eye for the Team schedule — has this person opened their own schedule
 // since it last changed? (schedule_seen comes from the Management team endpoint.)
@@ -1339,8 +1348,8 @@ async function renderMySchedule() {
     const jobs = (s.jobs || []).map(j => esc(j.name)).join(', ');
     const brk = (s.breaks || []).length ? ` · <span class="sched-brk">${s.breaks.length} break${s.breaks.length > 1 ? 's' : ''}</span>` : '';
     const loc = (!team && s.location_name) ? ` <span class="sched-loc">${esc(s.location_name.replace('Pho Ha Noi — ', ''))}</span>` : '';
-    // Colour the whole shift block by the job (the first when several are assigned).
-    const c = s.jobs && s.jobs.length ? jobColor(s.jobs[0].name) : null;
+    // Colour the whole shift block: the manager's per-shift override if set, else by job.
+    const c = shiftColor(s);
     const st = c ? ` style="background:${c.bg};border-color:${c.bd}"` : '';
     return `<div class="sched-shift work${c ? ' has-job' : ''}"${st}>${who}<span class="sched-time">${schedTo12h(s.start_time)} – ${schedTo12h(s.end_time)}</span>${jobs ? ` <span class="sched-jobs">${jobs}</span>` : ''}${brk}${loc}</div>`;
   };

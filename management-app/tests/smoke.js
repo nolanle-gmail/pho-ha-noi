@@ -478,6 +478,11 @@ const check = (name, ok, detail = '') => {
       check('publish: manager publishes the week', pub.success === true && pub.published === 1 && pub.staff === 1, JSON.stringify(pub));
       const emAfter = await j(await fetch(base + `/api/schedule/my-week?week=${farWk}`, { headers: H(emp.token) }));
       check('publish: staff now see the shift', (emAfter.shifts || []).some(s => s.id === dRes.id), 'n=' + (emAfter.shifts || []).length);
+      // A manager's per-shift colour override carries through to what the staffer sees (/schedule/mine).
+      await fetch(base + `/api/schedule/shifts/${dRes.id}`, { method: 'PUT', headers: H(mgr.token), body: JSON.stringify({ color: 'blue' }) });
+      const mineSched = await j(await fetch(base + `/api/schedule/mine?kind=weekly&anchor=${farWk}`, { headers: H(emp.token) }));
+      const mineShift = (mineSched.shifts || []).find(s => s.id === dRes.id);
+      check('staff My Schedule carries the manager’s per-shift colour', !!mineShift && mineShift.color === 'blue', JSON.stringify(mineShift && mineShift.color));
       const mw2 = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}&week=${farWk}`, { headers: H(mgr.token) }));
       check('publish: unpublished_count clears to 0, published_count=1', mw2.unpublished_count === 0 && mw2.published_count === 1, JSON.stringify({ u: mw2.unpublished_count, p: mw2.published_count }));
       // Editing a shift that is already PUBLISHED (staff can see it) messages the staffer.
