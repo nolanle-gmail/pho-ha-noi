@@ -1848,6 +1848,28 @@ const check = (name, ok, detail = '') => {
     // Google-Sheet export is gracefully gated off when no service account is configured (smoke env).
     r = await fetch(base + '/api/reports/timesheets/gsheet', { method: 'POST', headers: H(token), body: '{}' });
     check('gsheet export is gated off without credentials (501)', r.status === 501, 'status=' + r.status);
+    // Staff filter on Shift Detail + Attendance (same picker as Timesheets).
+    {
+      const sd = await j(await fetch(base + '/api/reports/shift-detail', { headers: H(token) }));
+      check('shift-detail offers a staff dropdown', Array.isArray(sd.staff_options) && sd.staff_options.length >= 3
+        && sd.staff_options.every(o => o.id && typeof o.name === 'string'), 'opts=' + (sd.staff_options || []).length);
+      const sdPick = (sd.staff[0] || sd.staff_options[0]);
+      const sdId = sdPick.user_id || sdPick.id;
+      const sd1 = await j(await fetch(base + `/api/reports/shift-detail?user_id=${sdId}`, { headers: H(token) }));
+      check('shift-detail narrows to the selected individual only', sd1.user_id === sdId
+        && (sd1.staff || []).every(s => s.user_id === sdId)
+        && sd1.staff_options.length === sd.staff_options.length, JSON.stringify({ staff: (sd1.staff || []).length, echo: sd1.user_id }));
+
+      const att = await j(await fetch(base + '/api/reports/attendance-exceptions', { headers: H(token) }));
+      check('attendance offers a staff dropdown', Array.isArray(att.staff_options) && att.staff_options.length >= 3
+        && att.staff_options.every(o => o.id && typeof o.name === 'string'), 'opts=' + (att.staff_options || []).length);
+      const attId = att.staff_options[0].id;
+      const att1 = await j(await fetch(base + `/api/reports/attendance-exceptions?user_id=${attId}`, { headers: H(token) }));
+      check('attendance narrows to the selected individual only', att1.user_id === attId
+        && (att1.by_staff || []).every(s => s.user_id === attId)
+        && (att1.incidents || []).every(i => i.user_id === attId)
+        && att1.staff_options.length === att.staff_options.length, JSON.stringify({ staff: (att1.by_staff || []).length, inc: (att1.incidents || []).length, echo: att1.user_id }));
+    }
     const repAn = await j(await fetch(base + '/api/reports/analytics', { headers: H(token) }));
     check('analytics report', repAn.revenue > 0 && repAn.food_cost_pct > 0 && repAn.labor_cost_pct != null && repAn.revenue_trend.length >= 25, JSON.stringify({ f: repAn.food_cost_pct, l: repAn.labor_cost_pct }));
     // No-shows report: ok shape with per-staff rollup + per-incident schedule, hours-missed total.

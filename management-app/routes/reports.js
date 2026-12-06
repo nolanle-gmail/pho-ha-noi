@@ -49,6 +49,25 @@ function dateRange(req) {
   const start = req.query.start || new Date(Date.now() - 29 * 864e5).toISOString().slice(0, 10);
   return { start, end };
 }
+// Optional single-staff filter for a report: the ?user_id param, when present and valid.
+function staffFilter(req) {
+  const uid = Number(req.query.user_id);
+  return (Number.isFinite(uid) && uid > 0) ? uid : null;
+}
+// Staff dropdown source for the time-clock reports (Timesheets uses its own time_entries-only list).
+// Everyone who has any clocked time OR a work shift within the viewer's location scope, date-INDEPENDENT
+// (so the pick survives date-range changes) and scope-safe (staff outside scope never appear — and the
+// report's own queries return nothing for an out-of-scope user anyway). Used by Shift Detail + Attendance.
+function staffOptions(ids) {
+  const a1 = [], a2 = [];
+  const c1 = locCond(ids, 'te.location_id', a1);
+  const c2 = locCond(ids, 's.location_id', a2);
+  return db.prepare(`SELECT id, name FROM (
+      SELECT DISTINCT u.id, u.name FROM time_entries te JOIN users u ON u.id=te.user_id WHERE te.worked_minutes IS NOT NULL${c1 ? ' AND ' + c1 : ''}
+      UNION
+      SELECT DISTINCT u.id, u.name FROM shifts s JOIN users u ON u.id=s.user_id WHERE s.kind='work'${c2 ? ' AND ' + c2 : ''}
+    ) ORDER BY name COLLATE NOCASE`).all(...a1, ...a2);
+}
 
 // ── Items / inventory report ───────────────────────────────────────────────
 router.get('/inventory', requireRole(ROLES.REPORTS), (req, res) => {
@@ -573,10 +592,12 @@ router.get('/schedule-conflicts', requireRole(ROLES.REPORTS), (req, res) => {
 // breaks. Each incident row carries its type; totals + per-staff counts summarise them.
 router.get('/attendance-exceptions', requireRole(ROLES.REPORTS), (req, res) => {
   const { ids, locId } = scope(req); const { start, end } = dateRange(req);
+  const uid = staffFilter(req);   // optional: narrow to one staff member
   const sel = `u.id user_id, u.name, u.employee_code, u.role, l.name location, l.id location_id, l.timezone`;
   const teWhere = (extra) => {
     const conds = ['te.work_date>=?', 'te.work_date<=?', ...extra], args = [start, end];
     const lc = locCond(ids, 'te.location_id', args); if (lc) conds.push(lc);
+    if (uid) { conds.push('te.user_id=?'); args.push(uid); }
     return { sql: conds.join(' AND '), args };
   };
 
@@ -598,12 +619,14 @@ router.get('/attendance-exceptions', requireRole(ROLES.REPORTS), (req, res) => {
 
   const mConds = ['mb.work_date>=?', 'mb.work_date<=?'], mArgs = [start, end];
   { const lc = locCond(ids, 'mb.location_id', mArgs); if (lc) mConds.push(lc); }
+  if (uid) { mConds.push('mb.user_id=?'); mArgs.push(uid); }
   const missed = db.prepare(`SELECT mb.work_date, mb.scheduled_time, u.id user_id, u.name, u.employee_code, u.role, l.name location, l.id location_id
     FROM missed_breaks mb JOIN users u ON u.id=mb.user_id JOIN locations l ON l.id=mb.location_id
     WHERE ${mConds.join(' AND ')}`).all(...mArgs);
 
   const lConds = ['te.work_date>=?', 'te.work_date<=?', 'b.break_in_at IS NOT NULL', 'b.over_limit_min>0'], lArgs = [start, end];
   { const lc = locCond(ids, 'te.location_id', lArgs); if (lc) lConds.push(lc); }
+  if (uid) { lConds.push('te.user_id=?'); lArgs.push(uid); }
   const long = db.prepare(`SELECT te.work_date, b.break_out_at, b.minutes, b.over_limit_min, ${sel}
     FROM time_entry_breaks b JOIN time_entries te ON te.id=b.time_entry_id
     JOIN users u ON u.id=te.user_id JOIN locations l ON l.id=te.location_id
@@ -612,6 +635,7 @@ router.get('/attendance-exceptions', requireRole(ROLES.REPORTS), (req, res) => {
   // No-shows: a scheduled shift the staffer never worked (the no_shows sweep records these).
   const nsConds = ['ns.work_date>=?', 'ns.work_date<=?'], nsArgs = [start, end];
   { const lc = locCond(ids, 'ns.location_id', nsArgs); if (lc) nsConds.push(lc); }
+  if (uid) { nsConds.push('ns.user_id=?'); nsArgs.push(uid); }
   const noshow = db.prepare(`SELECT ns.work_date, ns.start_time, ns.end_time, u.id user_id, u.name, u.employee_code, u.role, l.name location, l.id location_id
     FROM no_shows ns JOIN users u ON u.id=ns.user_id JOIN locations l ON l.id=ns.location_id
     WHERE ${nsConds.join(' AND ')}`).all(...nsArgs);
@@ -637,7 +661,7 @@ router.get('/attendance-exceptions', requireRole(ROLES.REPORTS), (req, res) => {
     .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
   const totals = { no_show: noshow.length, forgot_out: forgotOut.length, forgot_in: forgotIn.length, late: lates.length, missed_break: missed.length, long_break: long.length };
   totals.all = totals.no_show + totals.forgot_out + totals.forgot_in + totals.late + totals.missed_break + totals.long_break;
-  res.json({ start, end, location_id: locId ? Number(locId) : null, totals, staff_affected: by_staff.length, by_staff, incidents });
+  res.json({ start, end, location_id: locId ? Number(locId) : null, user_id: uid, staff_options: staffOptions(ids), totals, staff_affected: by_staff.length, by_staff, incidents });
 });
 
 // ── No-shows report (scheduled but never came to work) ───────────────────────
@@ -692,14 +716,17 @@ const sdMinOfDay = (tz, d) => { const p = new Intl.DateTimeFormat('en-US', { tim
 const sdBlockEnd = (b) => (b.eMin <= b.sMin ? b.eMin + 1440 : b.eMin);      // minutes, overnight-aware
 router.get('/shift-detail', requireRole(ROLES.REPORTS), (req, res) => {
   const { ids, locId } = scope(req); const { start, end } = dateRange(req);
+  const uid = staffFilter(req);   // optional: narrow to one staff member
   const sConds = ["s.kind='work'", 's.start_time IS NOT NULL', 's.end_time IS NOT NULL', 's.shift_date>=?', 's.shift_date<=?'], sArgs = [start, end];
   { const lc = locCond(ids, 's.location_id', sArgs); if (lc) sConds.push(lc); }
+  if (uid) { sConds.push('s.user_id=?'); sArgs.push(uid); }
   const shifts = db.prepare(`SELECT s.id shift_id, s.user_id, u.name, u.employee_code, u.role, s.shift_date, s.start_time, s.end_time, s.location_id, l.name loc, l.timezone,
       (SELECT j.name FROM shift_jobs sj JOIN jobs j ON j.id=sj.job_id WHERE sj.shift_id=s.id ORDER BY j.name LIMIT 1) job
     FROM shifts s JOIN users u ON u.id=s.user_id JOIN locations l ON l.id=s.location_id
     WHERE ${sConds.join(' AND ')}`).all(...sArgs);
   const eConds = ['te.work_date>=?', 'te.work_date<=?'], eArgs = [start, end];
   { const lc = locCond(ids, 'te.location_id', eArgs); if (lc) eConds.push(lc); }
+  if (uid) { eConds.push('te.user_id=?'); eArgs.push(uid); }
   const entries = db.prepare(`SELECT te.id, te.user_id, u.name, u.employee_code, u.role, te.work_date, te.clock_in, te.clock_out,
       te.worked_minutes, te.scheduled_minutes, te.late_minutes, te.overrun_decision, te.opened_by, te.location_id, l.name loc, l.timezone,
       (SELECT COALESCE(SUM(over_limit_min),0) FROM time_entry_breaks b WHERE b.time_entry_id=te.id AND b.break_in_at IS NOT NULL) long_break_min,
@@ -708,18 +735,18 @@ router.get('/shift-detail', requireRole(ROLES.REPORTS), (req, res) => {
     FROM time_entries te JOIN users u ON u.id=te.user_id JOIN locations l ON l.id=te.location_id
     WHERE ${eConds.join(' AND ')}`).all(...eArgs);
   // Individual break punches (start time + over-limit) per entry, for the break-time display.
-  const brkArgs = [start, end]; const brkLc = locCond(ids, 'te.location_id', brkArgs);
+  const brkArgs = [start, end]; const brkLc = locCond(ids, 'te.location_id', brkArgs); if (uid) brkArgs.push(uid);
   const brkRows = db.prepare(`SELECT b.time_entry_id, b.break_out_at, COALESCE(b.over_limit_min,0) over_min
     FROM time_entry_breaks b JOIN time_entries te ON te.id=b.time_entry_id
-    WHERE te.work_date>=? AND te.work_date<=? ${brkLc ? 'AND ' + brkLc : ''} AND b.break_in_at IS NOT NULL
+    WHERE te.work_date>=? AND te.work_date<=? ${brkLc ? 'AND ' + brkLc : ''} ${uid ? 'AND te.user_id=?' : ''} AND b.break_in_at IS NOT NULL
     ORDER BY b.break_out_at`).all(...brkArgs);
   const breaksByEntry = new Map();
   for (const b of brkRows) { if (!breaksByEntry.has(b.time_entry_id)) breaksByEntry.set(b.time_entry_id, []); breaksByEntry.get(b.time_entry_id).push(b); }
   // Missed scheduled breaks (the durable record) per (user, date) → attach to its shift via shift_id.
-  const mbArgs = [start, end]; const mbLc = locCond(ids, 'mb.location_id', mbArgs);
+  const mbArgs = [start, end]; const mbLc = locCond(ids, 'mb.location_id', mbArgs); if (uid) mbArgs.push(uid);
   const mbRows = db.prepare(`SELECT mb.user_id, mb.work_date, mb.scheduled_time, sb.shift_id
     FROM missed_breaks mb LEFT JOIN shift_breaks sb ON sb.id=mb.shift_break_id
-    WHERE mb.work_date>=? AND mb.work_date<=? ${mbLc ? 'AND ' + mbLc : ''}`).all(...mbArgs);
+    WHERE mb.work_date>=? AND mb.work_date<=? ${mbLc ? 'AND ' + mbLc : ''} ${uid ? 'AND mb.user_id=?' : ''}`).all(...mbArgs);
   const missedByUD = new Map();
   for (const m of mbRows) { const k = m.user_id + '|' + m.work_date; if (!missedByUD.has(k)) missedByUD.set(k, []); missedByUD.get(k).push(m); }
 
@@ -790,7 +817,7 @@ router.get('/shift-detail', requireRole(ROLES.REPORTS), (req, res) => {
   const staff = [...perUser.values()].map(u => ({ ...u, rows: u.rows.sort((a, b) => a.date.localeCompare(b.date) || String(a.block_start || '~').localeCompare(String(b.block_start || '~'))) })).sort((a, b) => a.name.localeCompare(b.name));
   const T = { staff: staff.length, scheduled_min: 0, worked_min: 0, late: 0, long_break: 0, missed_break: 0, forgot_in: 0, forgot_out: 0, no_show: 0, shifts: 0 };
   for (const u of staff) for (const k of Object.keys(T)) if (k !== 'staff') T[k] += (u.totals[k] || 0);
-  res.json({ start, end, location_id: locId ? Number(locId) : null, totals: T, staff });
+  res.json({ start, end, location_id: locId ? Number(locId) : null, user_id: uid, staff_options: staffOptions(ids), totals: T, staff });
 });
 
 // ── Alerts Log ───────────────────────────────────────────────────────────────

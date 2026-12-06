@@ -736,7 +736,9 @@ the staffer), **late** clock-ins (`late_minutes` > 0), **missed breaks** (the `m
 **long** over-the-limit breaks (`time_entry_breaks.over_limit_min` > 0). The page shows a KPI card per
 type, a **by-staff** table with a count of each, and a **filterable incident list** (chips per type) with
 **CSV / Excel** export. It overlaps the Breaks report on purpose — Breaks is the deep break-compliance
-view; Attendance is the single at-a-glance roll-up of every exception type.
+view; Attendance is the single at-a-glance roll-up of every exception type. A **Staff** picker (the filter
+row reads **Location · From · To · Staff**, 2026-12-06) narrows the whole report — KPI cards, by-staff table,
+incident list and the CSV/Excel export — to **one individual** (`?user_id=`); **All staff** is the default.
 
 **Shift Detail — a per-shift attendance report (2026-11-22).** **Reports → Shift Detail**
 (`GET /reports/shift-detail`, `REPORTS` cap, `scope()`-filtered, date range) is the Time Clock board
@@ -751,7 +753,17 @@ a glance. A shift's **lateness is its FIRST clock-in** (a later re-punch to the 
 a fresh late, so an on-time/early arrival isn't mis-flagged because of a mid-shift re-punch). **Unscheduled** punches (no matching shift) show as their own rows. KPI cards total the
 scheduled/worked hours and each exception count (late, long break, missed break, no-show, forgot in/out);
 **CSV / Excel** export gives one row per shift (with break times + missed-break columns). (The Attendance
-report is the incident roll-up; Shift Detail is the full per-shift picture with hours.)
+report is the incident roll-up; Shift Detail is the full per-shift picture with hours.) A **Staff** picker
+(filter row **Location · From · To · Staff**, 2026-12-06) narrows the whole report to **one individual**
+(`?user_id=`); **All staff** is the default.
+
+> **Shared staff picker (2026-12-06).** Timesheets, Shift Detail and Attendance all carry the same **Staff**
+> dropdown after **To**. Backend: a `staffFilter(req)` reads `?user_id`, and the report's queries push a
+> `user_id=?` so the whole report (tables, roll-ups, totals, exports) narrows to that person. The dropdown
+> source is **date-independent** and **scope-safe** — Timesheets lists staff with clocked time in scope;
+> Shift Detail / Attendance use a shared `staffOptions(ids)` (staff with any clocked time **or** a work shift
+> in the viewer's location scope, so pure no-shows are still selectable). Frontend helpers `staffFilterField()`
+> / `wireStaffFilter()` render the picker and clear it when the location changes. Management SW **v279**.
 
 **No-shows — a missed shift costs no hours (2026-11-21).** If someone is scheduled for a **work shift**
 but **never clocks in** for it, the timesheet already pays nothing (hours come only from

@@ -7413,6 +7413,21 @@ function reportQuery(withDates, withStaff) {
   if (withStaff && reportFilter.staff) p.set('user_id', reportFilter.staff);
   const s = p.toString(); return s ? '?' + s : '';
 }
+// The "Staff" picker for the time-clock reports (Timesheets / Attendance / Shift Detail): appended
+// after To via reportFilters(withDates, staffFilterField(d.staff_options)) to review one individual.
+// Options come from the report so they track the location scope; the saved pick is cleared if it's no
+// longer offered (e.g. the location changed). "All staff" is the default.
+function staffFilterField(opts) {
+  opts = opts || [];
+  if (reportFilter.staff && !opts.some(o => String(o.id) === String(reportFilter.staff))) reportFilter.staff = '';
+  return `<div class="field"><label>Staff</label><select id="rfStaff" title="Review one staff member's records, or all staff"><option value="">All staff</option>${opts.map(o => `<option value="${o.id}" ${String(reportFilter.staff) === String(o.id) ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>`;
+}
+// Wire the Staff picker, and clear it when the Location changes so we never query a staffer who isn't
+// in the newly chosen store. `rerender` re-runs the specific report. Call after wireReportFilters(true).
+function wireStaffFilter(rerender) {
+  if ($('rfLoc')) $('rfLoc').onchange = () => { reportFilter.loc = $('rfLoc').value; reportFilter.staff = ''; rerender(); };
+  if ($('rfStaff')) $('rfStaff').onchange = () => { reportFilter.staff = $('rfStaff').value; rerender(); };
+}
 function barTable(rows) {
   return `<div class="table-wrap"><table><tbody>${rows.map(([label, val, pct]) => `<tr>
     <td style="width:32%">${esc(label)}</td><td class="num" style="width:20%">${val}</td>
@@ -7478,13 +7493,8 @@ async function renderRepTimesheets() {
   const d = await api('/reports/timesheets' + reportQuery(true, true));
   const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : (myReportLocations().all ? 'All locations' : 'All my locations');
   const showByLoc = (d.by_location || []).length > 1;
-  // Staff picker (after To): review one individual's timesheet. Options come from the report so they
-  // stay in sync with the location scope; "All staff" is the default. If the saved selection isn't in
-  // the current options (e.g. the location changed), fall back to All staff.
-  const opts = d.staff_options || [];
-  if (reportFilter.staff && !opts.some(o => String(o.id) === String(reportFilter.staff))) reportFilter.staff = '';
-  const staffField = `<div class="field"><label>Staff</label><select id="rfStaff" title="Review one staff member's timesheet, or all staff"><option value="">All staff</option>${opts.map(o => `<option value="${o.id}" ${String(reportFilter.staff) === String(o.id) ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>`;
-  $('view').innerHTML = `${reportFilters(true, staffField)}
+  // Staff picker (after To): review one individual's timesheet.
+  $('view').innerHTML = `${reportFilters(true, staffFilterField(d.staff_options))}
     <div class="filters" style="align-items:flex-end">
       <button class="btn" id="tsRun">▶ Run report</button>
       <button class="btn ghost" id="tsCsv" ${d.by_staff.length ? '' : 'disabled'}>⬇ CSV</button>
@@ -7515,10 +7525,7 @@ async function renderRepTimesheets() {
       </tbody></table></div></div>` : ''}
     <p class="sub" style="margin-top:.8rem;color:var(--muted)">California daily rule, per calendar day: first ${d.ot_rule ? d.ot_rule.ot_after_h : 8}h = regular, the ${d.ot_rule ? d.ot_rule.ot_after_h : 8}–${d.ot_rule ? d.ot_rule.dt_after_h : 12}h band = <strong>OT</strong> at ${d.ot_rule ? d.ot_rule.ot_mult : 1.5}×, hours past ${d.ot_rule ? d.ot_rule.dt_after_h : 12} = <strong>DT</strong> at ${d.ot_rule ? d.ot_rule.dt_mult : 2}×. OT and DT are shown separately; gross pay applies each multiplier. Gross is 0 where a staffer’s hourly rate isn’t set. Completed shifts only.</p>`;
   wireReportFilters(true);
-  // Staff filter (timesheet-only): changing the location clears the staff pick so we never query a
-  // person who isn't in the newly chosen store; changing the staff pick re-runs for that individual.
-  if ($('rfLoc')) $('rfLoc').onchange = () => { reportFilter.loc = $('rfLoc').value; reportFilter.staff = ''; renderRepTimesheets(); };
-  if ($('rfStaff')) $('rfStaff').onchange = () => { reportFilter.staff = $('rfStaff').value; renderRepTimesheets(); };
+  wireStaffFilter(renderRepTimesheets);
   $('tsRun').onclick = renderRepTimesheets;
   $('tsCsv').onclick = () => exportTimesheets(d, locName, 'csv');
   $('tsXls').onclick = () => exportTimesheets(d, locName, 'xls');
@@ -7943,13 +7950,13 @@ const ATT_TYPES = [['no_show', 'No-show', 'red'], ['forgot_out', 'Forgot clock-o
 const ATT_LABEL = Object.fromEntries(ATT_TYPES.map(([k, l]) => [k, l]));
 const ATT_CHIPCLASS = Object.fromEntries(ATT_TYPES.map(([k, , c]) => [k, c]));
 async function renderRepAttendance() {
-  const d = await api('/reports/attendance-exceptions' + reportQuery(true));
+  const d = await api('/reports/attendance-exceptions' + reportQuery(true, true));
   const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : (myReportLocations().all ? 'All locations' : 'All my locations');
   if (!S.attType) S.attType = 'all';
   const typeChip = (t) => `<span class="badge ${ATT_CHIPCLASS[t] || 'gray'}">${esc(ATT_LABEL[t] || t)}</span>`;
   const shown = S.attType === 'all' ? d.incidents : d.incidents.filter(i => i.type === S.attType);
   const T = d.totals;
-  $('view').innerHTML = `${reportFilters(true)}
+  $('view').innerHTML = `${reportFilters(true, staffFilterField(d.staff_options))}
     <div class="filters" style="align-items:flex-end">
       <button class="btn" id="atRun">▶ Run report</button>
       <button class="btn ghost" id="atCsv" ${d.incidents.length ? '' : 'disabled'}>⬇ CSV</button>
@@ -7978,6 +7985,7 @@ async function renderRepAttendance() {
         ${shown.length ? shown.map(i => `<tr><td>${esc(i.work_date)}</td><td><strong>${esc(i.name)}</strong> <span class="mono" style="color:var(--muted);font-size:.75rem">${esc(i.employee_code || '')}</span></td><td>${esc(shortLoc(i.location) || '—')}</td><td>${typeChip(i.type)}</td><td class="num">${esc(i.time || '—')}</td><td>${esc(i.detail)}</td></tr>`).join('') : '<tr><td colspan="6" class="empty">No incidents match this filter.</td></tr>'}
       </tbody></table></div></div>`;
   wireReportFilters(true);
+  wireStaffFilter(renderRepAttendance);
   $('atRun').onclick = renderRepAttendance;
   $('atCsv').onclick = () => exportAttendance(d, locName, 'csv');
   $('atXls').onclick = () => exportAttendance(d, locName, 'xls');
@@ -8155,7 +8163,7 @@ function exportAlerts(d, locName, kind) {
 // ── Shift Detail report: per-shift attendance grouped by staff (like the Time Clock board,
 // across a date range) — scheduled vs worked hours, late, long break, forgot in/out, no-show.
 async function renderRepShiftDetail() {
-  let d; try { d = await api('/reports/shift-detail' + reportQuery(true)); }
+  let d; try { d = await api('/reports/shift-detail' + reportQuery(true, true)); }
   catch (e) { $('view').innerHTML = `${reportFilters(true)}<div class="empty">${esc(e.message)}</div>`; wireReportFilters(true); return; }
   const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : (myReportLocations().all ? 'All locations' : 'All my locations');
   const T = d.totals;
@@ -8198,7 +8206,7 @@ async function renderRepShiftDetail() {
         <td>${breakCell(r)}</td>
         <td>${flagBadges(r)}</td></tr>`).join('')}
     </tbody></table></div></div>`;
-  $('view').innerHTML = `${reportFilters(true)}
+  $('view').innerHTML = `${reportFilters(true, staffFilterField(d.staff_options))}
     <div class="filters" style="align-items:flex-end">
       <button class="btn" id="sdRun">▶ Run report</button>
       <button class="btn ghost" id="sdCsv" ${d.staff.length ? '' : 'disabled'}>⬇ CSV</button>
@@ -8219,6 +8227,7 @@ async function renderRepShiftDetail() {
     </div>
     ${d.staff.length ? d.staff.map(staffCard).join('') : '<div class="empty">No scheduled shifts or punches in this range.</div>'}`;
   wireReportFilters(true);
+  wireStaffFilter(renderRepShiftDetail);
   $('sdRun').onclick = renderRepShiftDetail;
   $('sdCsv').onclick = () => exportShiftDetail(d, locName, 'csv');
   $('sdXls').onclick = () => exportShiftDetail(d, locName, 'xls');
