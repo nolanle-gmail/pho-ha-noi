@@ -5271,7 +5271,7 @@ async function renderLocTimeClock() {
     </div>` : '';
   $('locBody').innerHTML = `
     <div class="row-between sched-head">
-      <div class="week-nav"><button class="btn sm ghost" id="tcPrev">‹ Prev</button><button class="btn sm ghost" id="tcToday">Today</button><button class="btn sm ghost" id="tcNext">Next ›</button><input type="date" id="tcDatePick" value="${data.date}" title="Jump to a date" style="margin-left:.5rem;padding:.25rem .45rem;border:1px solid var(--line);border-radius:8px;font:inherit;color:inherit;background:var(--bg,#fff)"></div>
+      <div class="week-nav"><button class="btn sm ghost" id="tcPrev">‹ Prev</button><button class="btn sm ghost" id="tcToday">Today</button><button class="btn sm ghost" id="tcNext">Next ›</button><input type="date" id="tcDatePick" class="wk-datepick" value="${data.date}" title="Jump to a date"></div>
       <div class="week-label">${wd} <strong>${fmtDay(data.date)}</strong>, ${data.date.slice(0, 4)}</div>
       <div style="display:flex;gap:.4rem">
         <a class="btn sm ghost" href="${shiftBoardUrl(loc.name)}" target="_blank" rel="noopener" title="Full-screen TV board of today's scheduled staff + clock/break status">📺 Shift Board (TV)</a>

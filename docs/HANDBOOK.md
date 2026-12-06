@@ -2568,7 +2568,10 @@ after the **Next ›** button (before the day label), so a manager can **jump st
 of clicking Prev/Next repeatedly. It's wired to the same `go(iso)` the Prev/Today/Next buttons use (sets
 `S.tcDate` and re-renders — the board re-fetches that day), and its value tracks the day on screen. The
 20-second auto-refresh is skipped while the picker has focus (same guard as the name search) so an open
-calendar isn't interrupted. Frontend-only (`id="tcDatePick"` in `renderLocTimeClock`). SW **v280**.
+calendar isn't interrupted. Frontend-only (`id="tcDatePick"` in `renderLocTimeClock`). SW **v280**. The
+picker is styled (`.wk-datepick`) to match the `.btn.sm` nav buttons, and the `.week-nav` row is
+`align-items:center` with the buttons set `white-space:nowrap` so "Next ›" / "Prev day" never wrap and the
+whole row lines up at the same height (2026-12-06, SW **v281**).
 
 **Clock-out time safeguard — no more phantom ~24-hour entries (2026-12-03).** When a manager enters
 or Adjusts a clock-out as an `HH:MM` time, the system has to decide whether it's "later today" or
