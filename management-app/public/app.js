@@ -5219,11 +5219,16 @@ async function renderLocTimeClock() {
     </details>` : '';
   const bodyRows = people.map(g => {
     const n = g.lines.length;
+    // Searchable key for the live name filter — every row of a person carries their
+    // name + employee code (lowercased) and user id, so the filter shows/hides a whole
+    // person together (name cell spans all their rows).
+    const psearch = esc(((g.name || '') + ' ' + (g.code || '')).toLowerCase());
+    const puid = g.user_id;
     return g.lines.map((ln, i) => {
       const nameTd = i === 0 ? nameCell(g.name, g.code, g.job, n, n) : '';
       if (ln.kind === 'entry') {
         const r = ln.r;
-        return `<tr class="tc-row${i === 0 ? ' tc-grp' : ''}${r.unscheduled || r.carryover ? ' tc-unscheduled' : ''}">
+        return `<tr class="tc-row${i === 0 ? ' tc-grp' : ''}${r.unscheduled || r.carryover ? ' tc-unscheduled' : ''}" data-tcsearch="${psearch}" data-tcuid="${puid}">
     ${nameTd}
     <td>${shiftCell(r)}${r.carryover ? ` <span class="badge out" title="Still on the clock since a previous day — clock them out">⏱ ${fmtDay(r.work_date)}</span>` : ''}</td>
     <td>${r.clock_in ? tcTag(r.clock_in, 'i') : '—'}${photoIn(r)}</td>
@@ -5233,7 +5238,7 @@ async function renderLocTimeClock() {
     <td>${statusChip(r)}${dupBadge(r)}${r.status === 'in' && canEditTc ? ` <button class="btn sm" data-tcout="${r.id}" title="Clock this person out — for when they forgot">Clock out</button>` : ''}${editBtn(r)}${delBtn(r)}</td></tr>`;
       }
       const b = ln.block;
-      return `<tr class="task-unassigned tc-row${i === 0 ? ' tc-grp' : ''}">
+      return `<tr class="task-unassigned tc-row${i === 0 ? ' tc-grp' : ''}" data-tcsearch="${psearch}" data-tcuid="${puid}">
     ${nameTd}
     <td><span class="mono" style="font-size:.85rem">${b.start ? esc(to12h(b.start)) + '–' + esc(to12h(b.end)) : '—'}</span></td>
     <td>—</td><td>—</td><td>—</td><td>—</td>
@@ -5257,6 +5262,13 @@ async function renderLocTimeClock() {
       <button class="btn sm" id="cpSave">Save</button>
       <span class="tc-policy-note">Staff who don't clock out are auto-clocked-out at their scheduled end after this window, unless a manager/lead approves or adds hours.</span>
     </div>` : '';
+  // Live name search — a locator for long rosters, so a manager can type a name and see
+  // just that person instead of scanning the whole list. Shown when there's anyone to search.
+  const tcSearchBar = people.length ? `<div class="sched-filters tc-search" style="margin:.1rem 0 .5rem">
+      <label class="sched-filter-role" title="Jump to a staff member by name">🔎 <input type="search" id="tcNameSearch" placeholder="Search name…" value="${esc(S.tcSearch || '')}" autocomplete="off" style="width:11rem"></label>
+      ${S.tcSearch ? '<button class="btn sm ghost" id="tcSearchClear" title="Clear name search">Clear</button>' : ''}
+      <span class="sched-filter-total">Showing <strong id="tcShownCount">${people.length}</strong> of ${people.length} staff</span>
+    </div>` : '';
   $('locBody').innerHTML = `
     <div class="row-between sched-head">
       <div class="week-nav"><button class="btn sm ghost" id="tcPrev">‹ Prev</button><button class="btn sm ghost" id="tcToday">Today</button><button class="btn sm ghost" id="tcNext">Next ›</button></div>
@@ -5278,6 +5290,7 @@ async function renderLocTimeClock() {
     ${policyBar}
     ${overrunCards}
     ${alertCards}
+    ${tcSearchBar}
     <div class="table-wrap"><table class="tc-table"><thead><tr><th>Staff</th><th>Shift</th><th>Clocked in</th><th>Clocked out</th><th>Worked</th><th>Break</th><th>Status</th></tr></thead><tbody>
       ${bodyRows || '<tr><td colspan="7" class="empty">No one scheduled or clocked in for this day.</td></tr>'}
     </tbody></table></div>
@@ -5289,6 +5302,29 @@ async function renderLocTimeClock() {
   $('tcPrev').onclick = () => go(addDaysIso(data.date, -1));
   $('tcNext').onclick = () => go(addDaysIso(data.date, 1));
   $('tcToday').onclick = () => go(data.today || fmtLocalIso(new Date()));
+  // Live name search: hide staff whose name/code doesn't match, in the DOM (no re-fetch),
+  // so focus and speed are kept. The query lives in S.tcSearch so it survives the board's
+  // 20s auto-refresh re-render (which re-applies it below).
+  const applyTcNameFilter = () => {
+    const inp = $('tcNameSearch');
+    const q = ((inp && inp.value) || '').trim().toLowerCase();
+    S.tcSearch = q;
+    const body = $('locBody'); if (!body) return;
+    const shownIds = new Set();
+    body.querySelectorAll('.tc-table tbody tr[data-tcsearch]').forEach(tr => {
+      const match = !q || (tr.getAttribute('data-tcsearch') || '').includes(q);
+      tr.style.display = match ? '' : 'none';
+      if (match) shownIds.add(tr.getAttribute('data-tcuid'));
+    });
+    const cnt = $('tcShownCount'); if (cnt) cnt.textContent = shownIds.size;
+    let note = $('tcNameEmpty');
+    if (q && shownIds.size === 0) {
+      if (!note) { const tb = body.querySelector('.tc-table tbody'); if (tb) { const tr = document.createElement('tr'); tr.id = 'tcNameEmpty'; tr.innerHTML = `<td colspan="7" class="empty">No staff match “${esc(q)}”.</td>`; tb.appendChild(tr); } }
+      else note.querySelector('td').innerHTML = `No staff match “${esc(q)}”.`;
+    } else if (note) note.remove();
+  };
+  if ($('tcNameSearch')) { $('tcNameSearch').oninput = applyTcNameFilter; applyTcNameFilter(); }
+  if ($('tcSearchClear')) $('tcSearchClear').onclick = () => { const i = $('tcNameSearch'); if (i) i.value = ''; applyTcNameFilter(); if (i) i.focus(); };
   $('locBody').querySelectorAll('[data-punchphoto]').forEach(b => b.onclick = () => openPunchPhoto(b.dataset.punchphoto));
   $('locBody').querySelectorAll('[data-resolve]').forEach(b => b.onclick = async () => {
     try { await api('/timeclock/alerts/' + b.dataset.resolve + '/resolve', { method: 'POST' }); toast('Alert resolved'); renderLocTimeClock(); }
@@ -5372,6 +5408,7 @@ async function renderLocTimeClock() {
   S._tcTimer = setTimeout(function tcTick() {
     if (!(S.section === 'locations' && S.locTab === 'timeclock' && S.locDetailId)) return; // left the board → stop
     if ($('modalHost') && $('modalHost').innerHTML) { S._tcTimer = setTimeout(tcTick, 20000); return; } // a dialog is open → wait
+    if (document.activeElement && document.activeElement.id === 'tcNameSearch') { S._tcTimer = setTimeout(tcTick, 20000); return; } // mid-search → don't steal focus
     renderLocTimeClock();   // re-render (and reschedule its own timer)
   }, 20000);
 }

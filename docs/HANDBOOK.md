@@ -1,6 +1,6 @@
 # Phở Hà Nội — Platform Handbook
 
-_Last updated: December 5, 2026_
+_Last updated: December 6, 2026_
 
 One reference for the whole system: how the apps fit together, the full back-end
 database design, the day-to-day workflows, and a role-by-role guide you can hand
@@ -792,6 +792,19 @@ never blocks the alert itself. <a id="alerts-log"></a>
 > instead of sitting open). Verified end-to-end on prod the same day: table + indexes migrated, endpoint
 > returns to Owner (200) and is blocked for employees (403), and a probe round-tripped through
 > `logOpsAlert()` and the report before cleanup.
+
+**Time Clock board warnings auto-clear at end of day, but are kept for review (2026-12-06).** The
+**Time Clock board's ⚠ warning list** (late clock-ins and short shifts, from `staff_alerts`) now does two
+new things. **(1) Every warning is archived to the Alerts Log the moment it's raised** — a shared
+`boardAlert()` helper writes the `staff_alerts` row *and* a durable `ops_alerts` row (category
+`timeclock`, type **`Late clock-in`** or **`Short shift`**), so an incident stays pullable at **Reports →
+Alerts Log** for a later performance review / audit no matter how it leaves the board. **(2) The board
+auto-clears at the end of each day.** A `sweepClearBoardAlerts()` sweep (started in `server.js`, runs at
+boot then every 15 min) resolves every outstanding warning once a store reaches **11 PM local**
+(`TC_ALERT_CLEAR_HOUR` overrides the hour; per-store timezone, defaulting to PT), so the board starts each
+day clean instead of carrying stale flags forever. Managers can still **Resolve** a warning by hand during
+the day; either way the archived Alerts Log copy survives the clear. Backend-only — no console / service-
+worker change (the board already auto-refreshes and simply shows fewer rows).
 
 **End-of-day worked-hours sign-off (2026-10-23).** Everyone reviews and confirms their worked hours at
 the end of their day. **My Hours** shows a **Review** state per completed day — **Confirm** (signs it off
@@ -2519,6 +2532,16 @@ removes trashed entries after **`TRASH_RETENTION_DAYS` (default 30)** and cleans
 photos. Endpoints: manager-gated `DELETE /api/timeclock/entry/:id` (now soft), `GET
 /api/timeclock/trash?location_id=&date=`, `POST /api/timeclock/trash/:id/restore`. The Delete button
 previously showed only on ⚠ duplicate entries — now on all. SW **v274**.
+
+**Name search on the Time Clock board (2026-12-05).** A **🔎 Search name…** box sits above the board
+so a manager can jump to one person in a long roster instead of scanning the whole list. It's a **live,
+client-side locator** — typing hides staff whose name (or employee code) doesn't match, with no re-fetch,
+so focus and speed are kept; a **"Showing N of M staff"** count updates as you type and a **"No staff
+match …"** note shows when nothing matches. Each board row carries the person's `data-tcsearch`
+(name + code) and `data-tcuid`, and the whole person (all their shift lines) shows/hides together. The
+query lives in `S.tcSearch` so it survives the board's 20-second auto-refresh (which is also skipped
+while the search box has focus, so typing is never interrupted). Mirrors the schedule grid's name search.
+SW **v277**.
 
 **Clock-out time safeguard — no more phantom ~24-hour entries (2026-12-03).** When a manager enters
 or Adjusts a clock-out as an `HH:MM` time, the system has to decide whether it's "later today" or
