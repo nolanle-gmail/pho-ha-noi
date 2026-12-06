@@ -7342,9 +7342,23 @@ const shortLoc = (s) => (s || '').replace('Pho Ha Noi — ', '');
 const shiftBoardUrl = (name) => '/shiftboard/' + encodeURIComponent(String(name || '')
   .replace(/^Ph[oở]\s*H[aà]\s*N[oộ]i\s*[—–-]\s*/i, '').trim()
   .replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '') || (name || ''));
+// The locations the signed-in user may report on: every store for a see-all viewer
+// (role scope 'all', the all-locations grant, or an org-admin), else their home store
+// plus any extra stores an admin granted them (extra_location_ids).
+function myReportLocations() {
+  const seesAll = roleScopeOf(S.user.role) === 'all' || !!S.user.view_all_locations || ORG_ADMIN.includes(S.user.role);
+  if (seesAll) return { all: true, locs: S.locations || [] };
+  const ids = new Set([String(S.user.location_id), ...((S.user.extra_location_ids || []).map(String))]);
+  return { all: false, locs: (S.locations || []).filter(l => ids.has(String(l.id))) };
+}
 function reportFilters(withDates) {
-  const seesAll = ORG_ADMIN.includes(S.user.role);
-  const loc = seesAll ? `<div class="field"><label>Location</label><select id="rfLoc"><option value="">All 10 locations</option>${S.locations.map(l => `<option value="${l.id}" ${String(reportFilter.loc) === String(l.id) ? 'selected' : ''}>${esc(shortLoc(l.name))}</option>`).join('')}</select></div>` : '';
+  const my = myReportLocations();
+  // Show the location picker to a see-all viewer (every store) OR to a manager who works at
+  // more than one store (home + extras) so they can view all their stores together or pick
+  // one. A single-store manager needs no picker. Blank option = all the stores in scope.
+  const showLoc = my.all || my.locs.length > 1;
+  const allLabel = my.all ? `All ${(S.locations || []).length} locations` : 'All my locations';
+  const loc = showLoc ? `<div class="field"><label>Location</label><select id="rfLoc"><option value="">${allLabel}</option>${my.locs.map(l => `<option value="${l.id}" ${String(reportFilter.loc) === String(l.id) ? 'selected' : ''}>${esc(shortLoc(l.name))}</option>`).join('')}</select></div>` : '';
   const dates = withDates ? `<div class="field"><label>From</label><input id="rfStart" type="date" value="${reportFilter.start}"></div><div class="field"><label>To</label><input id="rfEnd" type="date" value="${reportFilter.end}"></div>` : '';
   return (loc || dates) ? `<div class="filters">${loc}${dates}</div>` : '';
 }
@@ -7421,7 +7435,7 @@ async function renderRepAnalytics() {
 
 async function renderRepTimesheets() {
   const d = await api('/reports/timesheets' + reportQuery(true));
-  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : 'All locations';
+  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : (myReportLocations().all ? 'All locations' : 'All my locations');
   const showByLoc = (d.by_location || []).length > 1;
   $('view').innerHTML = `${reportFilters(true)}
     <div class="filters" style="align-items:flex-end">
@@ -7701,7 +7715,7 @@ async function renderRepBreaks() {
     api('/reports/break-compliance' + reportQuery(true)),
     api('/reports/break-reminders' + reportQuery(true)).catch(() => null),
   ]);
-  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : 'All locations';
+  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : (myReportLocations().all ? 'All locations' : 'All my locations');
   const typeChip = (t) => t === 'missed' ? '<span class="badge red">Missed break</span>' : '<span class="badge gold">Long break</span>';
   $('view').innerHTML = `${reportFilters(true)}
     <div class="filters" style="align-items:flex-end">
@@ -7761,7 +7775,7 @@ function exportBreakCompliance(d, locName, kind) {
 const ACK_LANG_LABEL = { en: 'English', es: 'Español', vi: 'Tiếng Việt' };
 async function renderRepAck() {
   const d = await api('/reports/hours-ack' + reportQuery(false));
-  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : 'All locations';
+  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : (myReportLocations().all ? 'All locations' : 'All my locations');
   if (!S.ackFilter) S.ackFilter = d.unsigned + d.outdated ? 'pending' : 'all';
   const pct = d.total ? Math.round(d.signed / d.total * 100) : 0;
   const statusChip = (s) => s === 'signed' ? '<span class="badge green">✓ Signed</span>' : s === 'outdated' ? '<span class="badge gold">Old version</span>' : '<span class="badge red">Not signed</span>';
@@ -7822,7 +7836,7 @@ async function renderRepDocuments() {
 // ── Schedule conflicts: staff double-booked across locations (today forward) ──
 async function renderRepConflicts() {
   const d = await api('/reports/schedule-conflicts' + reportQuery(false));
-  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : 'All locations';
+  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : (myReportLocations().all ? 'All locations' : 'All my locations');
   const fmtD = (iso) => { const dt = new Date(iso + 'T00:00:00'); return isNaN(dt) ? iso : dt.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }); };
   $('view').innerHTML = `${reportFilters(false)}
     <div class="filters" style="align-items:flex-end">
@@ -7879,7 +7893,7 @@ const ATT_LABEL = Object.fromEntries(ATT_TYPES.map(([k, l]) => [k, l]));
 const ATT_CHIPCLASS = Object.fromEntries(ATT_TYPES.map(([k, , c]) => [k, c]));
 async function renderRepAttendance() {
   const d = await api('/reports/attendance-exceptions' + reportQuery(true));
-  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : 'All locations';
+  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : (myReportLocations().all ? 'All locations' : 'All my locations');
   if (!S.attType) S.attType = 'all';
   const typeChip = (t) => `<span class="badge ${ATT_CHIPCLASS[t] || 'gray'}">${esc(ATT_LABEL[t] || t)}</span>`;
   const shown = S.attType === 'all' ? d.incidents : d.incidents.filter(i => i.type === S.attType);
@@ -7947,7 +7961,7 @@ function exportAttendance(d, locName, kind) {
 async function renderRepNoShows() {
   let d; try { d = await api('/reports/no-shows' + reportQuery(true)); }
   catch (e) { $('view').innerHTML = `${reportFilters(true)}<div class="empty">${esc(e.message)}</div>`; wireReportFilters(true); return; }
-  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : 'All locations';
+  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : (myReportLocations().all ? 'All locations' : 'All my locations');
   const T = d.totals;
   const sched = (i) => i.start_time ? `<span class="mono" style="font-size:.85rem">${esc(to12h(i.start_time))}–${esc(to12h(i.end_time || i.start_time))}</span>` : '<span style="color:var(--muted)">—</span>';
   const pos = (i) => (i.positions && i.positions.length) ? esc(i.positions.join(', ')) : '<span style="color:var(--muted)">—</span>';
@@ -8014,7 +8028,7 @@ async function renderRepAlerts() {
   const q = reportQuery(true) + (extra.toString() ? (reportQuery(true) ? '&' : '?') + extra.toString() : '');
   let d; try { d = await api('/reports/ops-alerts' + q); }
   catch (e) { $('view').innerHTML = `${reportFilters(true)}<div class="empty">${esc(e.message)}</div>`; wireReportFilters(true); return; }
-  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : 'All locations';
+  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : (myReportLocations().all ? 'All locations' : 'All my locations');
   const catLabel = { timeclock: 'Time clock', waitlist: 'Waitlist', distribution: 'Distribution' };
   const catOpts = ['<option value="">All types</option>'].concat((d.categories || []).map(c => `<option value="${esc(c)}" ${alertFilter.category === c ? 'selected' : ''}>${esc(catLabel[c] || c)}</option>`)).join('');
   const typeOpts = ['<option value="">All alerts</option>'].concat((d.types || []).map(t => `<option value="${esc(t)}" ${alertFilter.type === t ? 'selected' : ''}>${esc(t)}</option>`)).join('');
@@ -8092,7 +8106,7 @@ function exportAlerts(d, locName, kind) {
 async function renderRepShiftDetail() {
   let d; try { d = await api('/reports/shift-detail' + reportQuery(true)); }
   catch (e) { $('view').innerHTML = `${reportFilters(true)}<div class="empty">${esc(e.message)}</div>`; wireReportFilters(true); return; }
-  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : 'All locations';
+  const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : (myReportLocations().all ? 'All locations' : 'All my locations');
   const T = d.totals;
   const dash = '<span style="color:var(--muted)">—</span>';
   // A punch time with its kind tag: (i) clock-in, (o) clock-out, (b) break.

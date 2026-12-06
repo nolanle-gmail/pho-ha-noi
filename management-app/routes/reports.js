@@ -1,8 +1,9 @@
 // Reports module — inventory, sales, analytics, timesheets, payments, breaks.
-// Owner/admin can report on any/all locations; managers are scoped to theirs.
+// Owner/admin can report on any/all locations; a location manager is scoped to the
+// stores they actually work — their home store plus any extra stores an admin granted.
 const express = require('express');
 const db = require('../db/database');
-const { verifyToken, requireRole, ROLES, seesAllLocations, userSeesAll } = require('../lib/auth');
+const { verifyToken, requireRole, ROLES, seesAllLocations, userSeesAll, accessibleLocationIds } = require('../lib/auth');
 const { localTime, localDate, DEFAULT_TZ } = require('../lib/tz');
 const { auditLog } = require('../lib/audit');
 const gsheets = require('../lib/gsheets');
@@ -11,8 +12,37 @@ const { VERSION: ACK_VERSION } = require('../lib/acknowledgments');
 const router = express.Router();
 router.use(verifyToken);
 
+// Resolve which locations this request may report on:
+//   ids   — null => every location (no restriction); else the exact set to limit to.
+//   locId — the single location when exactly one is in scope (for the response's
+//           `location_id` echo and the one-location pre-filters), else null.
+// A see-all viewer (owner/admin/GM, or a per-user all-locations grant) reports on every
+// location, or just the one they pick. A location-scoped manager reports across every
+// store they work — their home store plus any extra stores granted via extra_location_ids
+// — and may narrow to any ONE of those. A location they can't access is ignored, so a
+// manager can never widen their scope by passing ?location_id.
 function scope(req) {
-  return { locId: userSeesAll(req) ? (req.query.location_id || null) : req.user.location_id };
+  const picked = Number(req.query.location_id);
+  const pickedOk = Number.isFinite(picked) && picked > 0;
+  let ids;
+  if (userSeesAll(req)) {
+    ids = pickedOk ? [picked] : null;
+  } else {
+    const accessible = (accessibleLocationIds(req) || []).filter((n) => Number.isFinite(n) && n > 0);
+    ids = (pickedOk && accessible.includes(picked)) ? [picked] : accessible.slice();
+    if (!ids.length) ids = [-1];   // a scoped user with no store at all → match nothing
+  }
+  const locId = ids && ids.length === 1 ? ids[0] : null;
+  return { ids, locId };
+}
+// WHERE-fragment for a location column against a scope's `ids`. Returns '' when the scope
+// is unrestricted (every location), else `col IN (?,?,…)`, pushing the bound ids onto
+// `args`. Use everywhere a report filters by location so a multi-store manager sees ALL
+// their stores, not just their home — and a scoped manager never leaks other stores.
+function locCond(ids, col, args) {
+  if (!ids) return '';
+  for (const id of ids) args.push(id);
+  return `${col} IN (${ids.map(() => '?').join(',')})`;
 }
 function dateRange(req) {
   const end = req.query.end || new Date().toISOString().slice(0, 10);
@@ -22,11 +52,12 @@ function dateRange(req) {
 
 // ── Items / inventory report ───────────────────────────────────────────────
 router.get('/inventory', requireRole(ROLES.REPORTS), (req, res) => {
-  const { locId } = scope(req);
+  const { ids } = scope(req);
   // Org-wide (no location filter) counts everything the group holds, including the
-  // Central Kitchen warehouse; a specific location scopes to just that location.
-  const cond = locId ? 'WHERE i.is_active=1 AND i.location_id=?' : 'WHERE i.is_active=1';
-  const args = locId ? [locId] : [];
+  // Central Kitchen warehouse; a scoped manager counts across the stores they work.
+  const args = [];
+  const lc = locCond(ids, 'i.location_id', args);
+  const cond = lc ? `WHERE i.is_active=1 AND ${lc}` : 'WHERE i.is_active=1';
   const totals = db.prepare(`SELECT ROUND(COALESCE(SUM(quantity*unit_cost),0),2) value, COUNT(*) items,
     SUM(CASE WHEN quantity<min_quantity THEN 1 ELSE 0 END) low FROM inventory i ${cond}`).get(...args);
   const byCategory = db.prepare(`SELECT COALESCE(category,'Other') category, ROUND(SUM(quantity*unit_cost),2) value
@@ -35,23 +66,24 @@ router.get('/inventory', requireRole(ROLES.REPORTS), (req, res) => {
     FROM inventory i JOIN locations l ON i.location_id=l.id ${cond} GROUP BY l.id ORDER BY value DESC`).all(...args);
   const topItems = db.prepare(`SELECT i.item_name, l.name location, i.quantity, i.unit, ROUND(i.quantity*i.unit_cost,2) value
     FROM inventory i JOIN locations l ON i.location_id=l.id ${cond} ORDER BY value DESC LIMIT 10`).all(...args);
+  const cogsArgs = []; const cogsLc = locCond(ids, 't.from_location_id', cogsArgs);
   const cogs = db.prepare(`SELECT ROUND(COALESCE(SUM(t.quantity*i.unit_cost),0),2) cost FROM inventory_transactions t
     JOIN inventory i ON t.item_id=i.id WHERE t.type='out' AND date(t.created_at)>=date('now','-30 days')
-    ${locId ? 'AND t.from_location_id=?' : ''}`).get(...(locId ? [locId] : [])).cost;
+    ${cogsLc ? 'AND ' + cogsLc : ''}`).get(...cogsArgs).cost;
   res.json({ total_value: totals.value, item_count: totals.items, low_stock: totals.low, consumed_cost_30d: cogs,
     by_category: byCategory, by_location: byLocation, top_items: topItems });
 });
 
 // ── Sales report ────────────────────────────────────────────────────────────
 router.get('/sales', requireRole(ROLES.REPORTS), (req, res) => {
-  const { locId } = scope(req); const { start, end } = dateRange(req);
+  const { ids } = scope(req); const { start, end } = dateRange(req);
   const conds = ['date(sale_date)>=?', 'date(sale_date)<=?'], args = [start, end];
-  if (locId) { conds.push('location_id=?'); args.push(locId); }
+  { const lc = locCond(ids, 'location_id', args); if (lc) conds.push(lc); }
   const where = 'WHERE ' + conds.join(' AND ');
   const byDay = db.prepare(`SELECT sale_date day, ROUND(SUM(total_revenue),2) revenue, SUM(cover_count) covers,
     ROUND(SUM(food_sales),2) food, ROUND(SUM(beverage_sales),2) beverage FROM daily_sales ${where} GROUP BY sale_date ORDER BY sale_date`).all(...args);
   const lconds = ['date(d.sale_date)>=?', 'date(d.sale_date)<=?'], largs = [start, end];
-  if (locId) { lconds.push('d.location_id=?'); largs.push(locId); }
+  { const lc = locCond(ids, 'd.location_id', largs); if (lc) lconds.push(lc); }
   const byLocation = db.prepare(`SELECT l.name location, ROUND(SUM(d.total_revenue),2) revenue, SUM(d.cover_count) covers
     FROM daily_sales d JOIN locations l ON d.location_id=l.id WHERE ${lconds.join(' AND ')} GROUP BY l.id ORDER BY revenue DESC`).all(...largs);
   const t = db.prepare(`SELECT ROUND(SUM(total_revenue),2) revenue, SUM(cover_count) covers FROM daily_sales ${where}`).get(...args);
@@ -63,13 +95,13 @@ router.get('/sales', requireRole(ROLES.REPORTS), (req, res) => {
 
 // ── Payments report (method breakdown) ──────────────────────────────────────
 router.get('/payments', requireRole(ROLES.REPORTS), (req, res) => {
-  const { locId } = scope(req); const { start, end } = dateRange(req);
+  const { ids } = scope(req); const { start, end } = dateRange(req);
   const conds = ['date(sale_date)>=?', 'date(sale_date)<=?'], args = [start, end];
-  if (locId) { conds.push('location_id=?'); args.push(locId); }
+  { const lc = locCond(ids, 'location_id', args); if (lc) conds.push(lc); }
   const totals = db.prepare(`SELECT ROUND(SUM(cash_revenue),2) cash, ROUND(SUM(card_revenue),2) card,
     ROUND(SUM(online_revenue),2) online, ROUND(SUM(total_revenue),2) total FROM daily_sales WHERE ${conds.join(' AND ')}`).get(...args);
   const lconds = ['date(d.sale_date)>=?', 'date(d.sale_date)<=?'], largs = [start, end];
-  if (locId) { lconds.push('d.location_id=?'); largs.push(locId); }
+  { const lc = locCond(ids, 'd.location_id', largs); if (lc) lconds.push(lc); }
   const byLocation = db.prepare(`SELECT l.name location, ROUND(SUM(d.cash_revenue),2) cash, ROUND(SUM(d.card_revenue),2) card,
     ROUND(SUM(d.online_revenue),2) online, ROUND(SUM(d.total_revenue),2) total
     FROM daily_sales d JOIN locations l ON d.location_id=l.id WHERE ${lconds.join(' AND ')} GROUP BY l.id ORDER BY total DESC`).all(...largs);
@@ -93,9 +125,9 @@ const tsHrs = (m) => Math.round(m / 60 * 100) / 100;
 // Compute the payroll timesheet (per-staff + per-location roll-ups) for the request's scope &
 // date range. Shared by the GET report and the Google-Sheet export.
 function timesheetReport(req) {
-  const { locId } = scope(req); const { start, end } = dateRange(req);
+  const { ids, locId } = scope(req); const { start, end } = dateRange(req);
   const conds = ['t.work_date>=?', 't.work_date<=?', 't.worked_minutes IS NOT NULL'], args = [start, end];
-  if (locId) { conds.push('t.location_id=?'); args.push(locId); }
+  { const lc = locCond(ids, 't.location_id', args); if (lc) conds.push(lc); }
   const rows = db.prepare(`SELECT t.id, t.user_id, t.work_date, t.worked_minutes, t.location_id,
       (SELECT COALESCE(SUM(b.minutes),0) FROM time_entry_breaks b WHERE b.time_entry_id=t.id AND b.break_in_at IS NOT NULL) AS break_min,
       (SELECT COALESCE(SUM(b.over_limit_min),0) FROM time_entry_breaks b WHERE b.time_entry_id=t.id AND b.break_in_at IS NOT NULL) AS break_over,
@@ -106,7 +138,7 @@ function timesheetReport(req) {
 
   // Missed scheduled breaks per staffer in the same scope/range (durable record, for review).
   const mbConds = ['mb.work_date>=?', 'mb.work_date<=?'], mbArgs = [start, end];
-  if (locId) { mbConds.push('mb.location_id=?'); mbArgs.push(locId); }
+  { const lc = locCond(ids, 'mb.location_id', mbArgs); if (lc) mbConds.push(lc); }
   const missedByUser = {};
   db.prepare(`SELECT user_id, COUNT(*) c FROM missed_breaks mb WHERE ${mbConds.join(' AND ')} GROUP BY user_id`).all(...mbArgs)
     .forEach(r => { missedByUser[r.user_id] = r.c; });
@@ -230,14 +262,15 @@ router.post('/timesheets/gsheet', requireRole(ROLES.REPORTS), async (req, res) =
 // Multi-location: a person's sheet covers ALL the locations they worked (so their totals are
 // complete), even when the manager filtered the report to one store — that filter only decides
 // WHICH people appear (those who worked the selected store). A location-scoped manager who can't
-// see other stores still only gets their own location's hours (permission boundary preserved).
+// see other stores still only gets their accessible stores' hours (permission boundary preserved).
 router.get('/timesheets/detail', requireRole(ROLES.REPORTS), (req, res) => {
   const canSeeAll = userSeesAll(req);
-  const { locId } = scope(req);
+  const { ids, locId } = scope(req);
   const { start, end } = dateRange(req);
 
-  // Which staff to print: everyone who clocked completed time at the scoped location (or
-  // everyone, when no location is selected and the viewer sees all locations).
+  // Which staff to print: everyone who clocked completed time at the SELECTED store (when one
+  // store is in scope), or everyone in scope (no store picked — a see-all viewer's "all
+  // locations", or a multi-store manager's "all my locations").
   let userIds = null;
   if (locId) {
     userIds = db.prepare(`SELECT DISTINCT user_id FROM time_entries
@@ -246,7 +279,10 @@ router.get('/timesheets/detail', requireRole(ROLES.REPORTS), (req, res) => {
   }
 
   const conds = ['t.work_date>=?', 't.work_date<=?', 't.worked_minutes IS NOT NULL'], args = [start, end];
-  if (!canSeeAll) { conds.push('t.location_id=?'); args.push(req.user.location_id); } // scoped manager: own store only
+  // Permission boundary: a scoped manager's rows are limited to the stores they can access
+  // (home + extras). A see-all viewer has no row limit, so each selected person's sheet covers
+  // ALL the locations they worked (complete totals).
+  if (!canSeeAll) { const lc = locCond(ids, 't.location_id', args); if (lc) conds.push(lc); }
   if (userIds) { conds.push(`t.user_id IN (${userIds.map(() => '?').join(',')})`); args.push(...userIds); }
   const rows = db.prepare(`SELECT t.user_id, t.work_date, t.clock_in, t.clock_out, t.worked_minutes, t.location_id,
       (SELECT COALESCE(SUM(b.minutes),0) FROM time_entry_breaks b WHERE b.time_entry_id=t.id AND b.break_in_at IS NOT NULL) AS break_min,
@@ -315,32 +351,35 @@ router.get('/timesheets/detail', requireRole(ROLES.REPORTS), (req, res) => {
 
 // ── Analytics report (executive summary) ────────────────────────────────────
 router.get('/analytics', requireRole(ROLES.REPORTS), (req, res) => {
-  const { locId } = scope(req); const { start, end } = dateRange(req);
+  const { ids } = scope(req); const { start, end } = dateRange(req);
   const sconds = ['date(sale_date)>=?', 'date(sale_date)<=?'], sargs = [start, end];
-  if (locId) { sconds.push('location_id=?'); sargs.push(locId); }
+  { const lc = locCond(ids, 'location_id', sargs); if (lc) sconds.push(lc); }
   const swhere = 'WHERE ' + sconds.join(' AND ');
   const rev = db.prepare(`SELECT ROUND(SUM(total_revenue),2) revenue, SUM(cover_count) covers FROM daily_sales ${swhere}`).get(...sargs);
   const trend = db.prepare(`SELECT sale_date day, ROUND(SUM(total_revenue),2) revenue FROM daily_sales ${swhere} GROUP BY sale_date ORDER BY sale_date`).all(...sargs);
   const lconds = ['date(d.sale_date)>=?', 'date(d.sale_date)<=?'], largs = [start, end];
-  if (locId) { lconds.push('d.location_id=?'); largs.push(locId); }
+  { const lc = locCond(ids, 'd.location_id', largs); if (lc) lconds.push(lc); }
   const byLocation = db.prepare(`SELECT l.name location, ROUND(SUM(d.total_revenue),2) revenue FROM daily_sales d
     JOIN locations l ON d.location_id=l.id WHERE ${lconds.join(' AND ')} GROUP BY l.id ORDER BY revenue DESC`).all(...largs);
   const tconds = ['t.work_date>=?', 't.work_date<=?', 't.worked_minutes IS NOT NULL'], targs = [start, end];
-  if (locId) { tconds.push('t.location_id=?'); targs.push(locId); }
+  { const lc = locCond(ids, 't.location_id', targs); if (lc) tconds.push(lc); }
   const labor = db.prepare(`SELECT ROUND(COALESCE(SUM(t.worked_minutes / 60.0 * u.hourly_rate),0),2) cost FROM time_entries t
     JOIN users u ON t.user_id=u.id WHERE ${tconds.join(' AND ')}`).get(...targs).cost;
   // Menu food-cost % (average across priced items). Menus are per-location, so scope to the
-  // selected location's menu + inventory costs; with no location, average across all stores.
-  const costs = {}; db.prepare(`SELECT item_name, AVG(unit_cost) c FROM inventory WHERE is_active=1 ${locId ? 'AND location_id=?' : ''} GROUP BY item_name`).all(...(locId ? [locId] : [])).forEach(r => costs[r.item_name] = r.c || 0);
+  // selected store(s)' menu + inventory costs; with no restriction, average across all stores.
+  const costArgs = []; const costLc = locCond(ids, 'location_id', costArgs);
+  const costs = {}; db.prepare(`SELECT item_name, AVG(unit_cost) c FROM inventory WHERE is_active=1 ${costLc ? 'AND ' + costLc : ''} GROUP BY item_name`).all(...costArgs).forEach(r => costs[r.item_name] = r.c || 0);
   const fps = [];
-  db.prepare(`SELECT id, price FROM menu_items WHERE is_active=1 AND price>0 ${locId ? 'AND location_id=?' : ''}`).all(...(locId ? [locId] : [])).forEach(it => {
+  const miArgs = []; const miLc = locCond(ids, 'location_id', miArgs);
+  db.prepare(`SELECT id, price FROM menu_items WHERE is_active=1 AND price>0 ${miLc ? 'AND ' + miLc : ''}`).all(...miArgs).forEach(it => {
     const c = db.prepare(`SELECT item_name, quantity FROM recipe_ingredients WHERE menu_item_id=?`).all(it.id)
       .reduce((s, i) => s + i.quantity * (costs[i.item_name] || 0), 0);
     if (c > 0) fps.push(c / it.price * 100);
   });
   const foodPct = fps.length ? Math.round(fps.reduce((a, b) => a + b, 0) / fps.length * 10) / 10 : null;
+  const invArgs = []; const invLc = locCond(ids, 'location_id', invArgs);
   const invVal = db.prepare(`SELECT ROUND(COALESCE(SUM(quantity*unit_cost),0),2) v FROM inventory
-    ${locId ? 'WHERE is_active=1 AND location_id=?' : 'WHERE is_active=1'}`).get(...(locId ? [locId] : [])).v;
+    WHERE is_active=1 ${invLc ? 'AND ' + invLc : ''}`).get(...invArgs).v;
   const revenue = rev.revenue || 0, days = trend.length || 1;
   res.json({
     start, end, revenue, covers: rev.covers || 0,
@@ -359,9 +398,9 @@ router.get('/analytics', requireRole(ROLES.REPORTS), (req, res) => {
 // audit, that everyone was reminded to take their breaks. Owner/admin/GM see
 // every location; a single-store manager sees only their own.
 router.get('/break-reminders', requireRole(ROLES.REPORTS), (req, res) => {
-  const { locId } = scope(req); const { start, end } = dateRange(req);
+  const { ids } = scope(req); const { start, end } = dateRange(req);
   const conds = ['br.work_date>=?', 'br.work_date<=?'], args = [start, end];
-  if (locId) { conds.push('br.location_id=?'); args.push(locId); }
+  { const lc = locCond(ids, 'br.location_id', args); if (lc) conds.push(lc); }
   const rows = db.prepare(`SELECT br.id, br.work_date, br.break_time, br.sent_at, br.acknowledged_at,
     u.name, u.employee_code, l.name location, l.timezone
     FROM break_reminders br JOIN users u ON u.id=br.user_id JOIN locations l ON l.id=br.location_id
@@ -387,16 +426,16 @@ router.get('/break-reminders', requireRole(ROLES.REPORTS), (req, res) => {
 // ran over the 10-min limit (time_entry_breaks.over_limit_min). Per-staff counts plus
 // a flat, dated per-incident list. Owner/admin/GM see all locations; a manager theirs.
 router.get('/break-compliance', requireRole(ROLES.REPORTS), (req, res) => {
-  const { locId } = scope(req); const { start, end } = dateRange(req);
+  const { ids, locId } = scope(req); const { start, end } = dateRange(req);
 
   const mConds = ['mb.work_date>=?', 'mb.work_date<=?'], mArgs = [start, end];
-  if (locId) { mConds.push('mb.location_id=?'); mArgs.push(locId); }
+  { const lc = locCond(ids, 'mb.location_id', mArgs); if (lc) mConds.push(lc); }
   const missed = db.prepare(`SELECT mb.work_date, mb.scheduled_time, u.id user_id, u.name, u.employee_code, u.role, l.name location
     FROM missed_breaks mb JOIN users u ON u.id=mb.user_id JOIN locations l ON l.id=mb.location_id
     WHERE ${mConds.join(' AND ')}`).all(...mArgs);
 
   const lConds = ['te.work_date>=?', 'te.work_date<=?', 'b.break_in_at IS NOT NULL', 'b.over_limit_min>0'], lArgs = [start, end];
-  if (locId) { lConds.push('te.location_id=?'); lArgs.push(locId); }
+  { const lc = locCond(ids, 'te.location_id', lArgs); if (lc) lConds.push(lc); }
   const long = db.prepare(`SELECT te.work_date, b.break_out_at, b.minutes, b.over_limit_min,
       u.id user_id, u.name, u.employee_code, u.role, l.name location, l.timezone
     FROM time_entry_breaks b JOIN time_entries te ON te.id=b.time_entry_id
@@ -436,9 +475,9 @@ router.get('/break-compliance', requireRole(ROLES.REPORTS), (req, res) => {
 // Current-state report (no date range): every active staff member and whether
 // they've e-signed the CURRENT version of the one-time acknowledgment.
 router.get('/hours-ack', requireRole(ROLES.REPORTS), (req, res) => {
-  const { locId } = scope(req);
+  const { ids, locId } = scope(req);
   const conds = ['u.is_active=1'], args = [];
-  if (locId) { conds.push('u.location_id=?'); args.push(locId); }
+  { const lc = locCond(ids, 'u.location_id', args); if (lc) conds.push(lc); }
   const rows = db.prepare(`
     SELECT u.id user_id, u.name, u.role, u.location_id, l.name location,
            sp.employee_code, sp.job_title,
@@ -469,7 +508,7 @@ router.get('/hours-ack', requireRole(ROLES.REPORTS), (req, res) => {
 // same day, from today forward. Mirrors the scheduling guard in routes/schedule.js
 // so managers can find and clean up conflicts that predate that control.
 router.get('/schedule-conflicts', requireRole(ROLES.REPORTS), (req, res) => {
-  const { locId } = scope(req);
+  const { ids, locId } = scope(req);
   const today = localDate(DEFAULT_TZ);
   const rows = db.prepare(`
     SELECT s.user_id, u.name, u.role, sp.employee_code, s.shift_date,
@@ -489,7 +528,9 @@ router.get('/schedule-conflicts', requireRole(ROLES.REPORTS), (req, res) => {
       let as = toMin(a.start_time), ae = toMin(a.end_time); if (ae <= as) ae += 1440;
       let bs = toMin(b.start_time), be = toMin(b.end_time); if (be <= bs) be += 1440;
       if (as < be && bs < ae) {
-        if (locId && String(a.location_id) !== String(locId) && String(b.location_id) !== String(locId)) continue;
+        // Scope to what the viewer may see: a conflict is shown only when at least one of its
+        // two stores is in scope (all stores for a see-all viewer, else the manager's stores).
+        if (ids && !ids.includes(a.location_id) && !ids.includes(b.location_id)) continue;
         conflicts.push({
           user_id: a.user_id, name: a.name, role: a.role, employee_code: a.employee_code || null, date: a.shift_date,
           a: { location: a.loc, location_id: a.location_id, start: a.start_time, end: a.end_time },
@@ -509,11 +550,11 @@ router.get('/schedule-conflicts', requireRole(ROLES.REPORTS), (req, res) => {
 // manager had to punch them in), LATE clock-ins, MISSED breaks, and LONG (over-limit)
 // breaks. Each incident row carries its type; totals + per-staff counts summarise them.
 router.get('/attendance-exceptions', requireRole(ROLES.REPORTS), (req, res) => {
-  const { locId } = scope(req); const { start, end } = dateRange(req);
+  const { ids, locId } = scope(req); const { start, end } = dateRange(req);
   const sel = `u.id user_id, u.name, u.employee_code, u.role, l.name location, l.id location_id, l.timezone`;
   const teWhere = (extra) => {
     const conds = ['te.work_date>=?', 'te.work_date<=?', ...extra], args = [start, end];
-    if (locId) { conds.push('te.location_id=?'); args.push(locId); }
+    const lc = locCond(ids, 'te.location_id', args); if (lc) conds.push(lc);
     return { sql: conds.join(' AND '), args };
   };
 
@@ -534,13 +575,13 @@ router.get('/attendance-exceptions', requireRole(ROLES.REPORTS), (req, res) => {
     WHERE ${la.sql}`).all(...la.args);
 
   const mConds = ['mb.work_date>=?', 'mb.work_date<=?'], mArgs = [start, end];
-  if (locId) { mConds.push('mb.location_id=?'); mArgs.push(locId); }
+  { const lc = locCond(ids, 'mb.location_id', mArgs); if (lc) mConds.push(lc); }
   const missed = db.prepare(`SELECT mb.work_date, mb.scheduled_time, u.id user_id, u.name, u.employee_code, u.role, l.name location, l.id location_id
     FROM missed_breaks mb JOIN users u ON u.id=mb.user_id JOIN locations l ON l.id=mb.location_id
     WHERE ${mConds.join(' AND ')}`).all(...mArgs);
 
   const lConds = ['te.work_date>=?', 'te.work_date<=?', 'b.break_in_at IS NOT NULL', 'b.over_limit_min>0'], lArgs = [start, end];
-  if (locId) { lConds.push('te.location_id=?'); lArgs.push(locId); }
+  { const lc = locCond(ids, 'te.location_id', lArgs); if (lc) lConds.push(lc); }
   const long = db.prepare(`SELECT te.work_date, b.break_out_at, b.minutes, b.over_limit_min, ${sel}
     FROM time_entry_breaks b JOIN time_entries te ON te.id=b.time_entry_id
     JOIN users u ON u.id=te.user_id JOIN locations l ON l.id=te.location_id
@@ -548,7 +589,7 @@ router.get('/attendance-exceptions', requireRole(ROLES.REPORTS), (req, res) => {
 
   // No-shows: a scheduled shift the staffer never worked (the no_shows sweep records these).
   const nsConds = ['ns.work_date>=?', 'ns.work_date<=?'], nsArgs = [start, end];
-  if (locId) { nsConds.push('ns.location_id=?'); nsArgs.push(locId); }
+  { const lc = locCond(ids, 'ns.location_id', nsArgs); if (lc) nsConds.push(lc); }
   const noshow = db.prepare(`SELECT ns.work_date, ns.start_time, ns.end_time, u.id user_id, u.name, u.employee_code, u.role, l.name location, l.id location_id
     FROM no_shows ns JOIN users u ON u.id=ns.user_id JOIN locations l ON l.id=ns.location_id
     WHERE ${nsConds.join(' AND ')}`).all(...nsArgs);
@@ -583,9 +624,9 @@ router.get('/attendance-exceptions', requireRole(ROLES.REPORTS), (req, res) => {
 // and the position(s) assigned on that shift. No hours are ever counted for a no-show, so this is the
 // accountability record of who didn't come in and what they were supposed to work.
 router.get('/no-shows', requireRole(ROLES.REPORTS), (req, res) => {
-  const { locId } = scope(req); const { start, end } = dateRange(req);
+  const { ids, locId } = scope(req); const { start, end } = dateRange(req);
   const conds = ['ns.work_date>=?', 'ns.work_date<=?'], args = [start, end];
-  if (locId) { conds.push('ns.location_id=?'); args.push(locId); }
+  { const lc = locCond(ids, 'ns.location_id', args); if (lc) conds.push(lc); }
   const rows = db.prepare(`SELECT ns.work_date, ns.start_time, ns.end_time, ns.scheduled_minutes, ns.shift_id,
       u.id user_id, u.name, u.employee_code, u.role, l.name location, l.id location_id
     FROM no_shows ns JOIN users u ON u.id=ns.user_id JOIN locations l ON l.id=ns.location_id
@@ -628,15 +669,15 @@ const sdHhmm = (s) => { const m = /^(\d{1,2}):(\d{2})/.exec(s || ''); return m ?
 const sdMinOfDay = (tz, d) => { const p = new Intl.DateTimeFormat('en-US', { timeZone: tz || DEFAULT_TZ, hour12: false, hour: '2-digit', minute: '2-digit' }).formatToParts(d); return (Number(p.find(x => x.type === 'hour').value) % 24) * 60 + Number(p.find(x => x.type === 'minute').value); };
 const sdBlockEnd = (b) => (b.eMin <= b.sMin ? b.eMin + 1440 : b.eMin);      // minutes, overnight-aware
 router.get('/shift-detail', requireRole(ROLES.REPORTS), (req, res) => {
-  const { locId } = scope(req); const { start, end } = dateRange(req);
+  const { ids, locId } = scope(req); const { start, end } = dateRange(req);
   const sConds = ["s.kind='work'", 's.start_time IS NOT NULL', 's.end_time IS NOT NULL', 's.shift_date>=?', 's.shift_date<=?'], sArgs = [start, end];
-  if (locId) { sConds.push('s.location_id=?'); sArgs.push(locId); }
+  { const lc = locCond(ids, 's.location_id', sArgs); if (lc) sConds.push(lc); }
   const shifts = db.prepare(`SELECT s.id shift_id, s.user_id, u.name, u.employee_code, u.role, s.shift_date, s.start_time, s.end_time, s.location_id, l.name loc, l.timezone,
       (SELECT j.name FROM shift_jobs sj JOIN jobs j ON j.id=sj.job_id WHERE sj.shift_id=s.id ORDER BY j.name LIMIT 1) job
     FROM shifts s JOIN users u ON u.id=s.user_id JOIN locations l ON l.id=s.location_id
     WHERE ${sConds.join(' AND ')}`).all(...sArgs);
   const eConds = ['te.work_date>=?', 'te.work_date<=?'], eArgs = [start, end];
-  if (locId) { eConds.push('te.location_id=?'); eArgs.push(locId); }
+  { const lc = locCond(ids, 'te.location_id', eArgs); if (lc) eConds.push(lc); }
   const entries = db.prepare(`SELECT te.id, te.user_id, u.name, u.employee_code, u.role, te.work_date, te.clock_in, te.clock_out,
       te.worked_minutes, te.scheduled_minutes, te.late_minutes, te.overrun_decision, te.opened_by, te.location_id, l.name loc, l.timezone,
       (SELECT COALESCE(SUM(over_limit_min),0) FROM time_entry_breaks b WHERE b.time_entry_id=te.id AND b.break_in_at IS NOT NULL) long_break_min,
@@ -645,16 +686,18 @@ router.get('/shift-detail', requireRole(ROLES.REPORTS), (req, res) => {
     FROM time_entries te JOIN users u ON u.id=te.user_id JOIN locations l ON l.id=te.location_id
     WHERE ${eConds.join(' AND ')}`).all(...eArgs);
   // Individual break punches (start time + over-limit) per entry, for the break-time display.
+  const brkArgs = [start, end]; const brkLc = locCond(ids, 'te.location_id', brkArgs);
   const brkRows = db.prepare(`SELECT b.time_entry_id, b.break_out_at, COALESCE(b.over_limit_min,0) over_min
     FROM time_entry_breaks b JOIN time_entries te ON te.id=b.time_entry_id
-    WHERE te.work_date>=? AND te.work_date<=? ${locId ? 'AND te.location_id=?' : ''} AND b.break_in_at IS NOT NULL
-    ORDER BY b.break_out_at`).all(...(locId ? [start, end, locId] : [start, end]));
+    WHERE te.work_date>=? AND te.work_date<=? ${brkLc ? 'AND ' + brkLc : ''} AND b.break_in_at IS NOT NULL
+    ORDER BY b.break_out_at`).all(...brkArgs);
   const breaksByEntry = new Map();
   for (const b of brkRows) { if (!breaksByEntry.has(b.time_entry_id)) breaksByEntry.set(b.time_entry_id, []); breaksByEntry.get(b.time_entry_id).push(b); }
   // Missed scheduled breaks (the durable record) per (user, date) → attach to its shift via shift_id.
+  const mbArgs = [start, end]; const mbLc = locCond(ids, 'mb.location_id', mbArgs);
   const mbRows = db.prepare(`SELECT mb.user_id, mb.work_date, mb.scheduled_time, sb.shift_id
     FROM missed_breaks mb LEFT JOIN shift_breaks sb ON sb.id=mb.shift_break_id
-    WHERE mb.work_date>=? AND mb.work_date<=? ${locId ? 'AND mb.location_id=?' : ''}`).all(...(locId ? [start, end, locId] : [start, end]));
+    WHERE mb.work_date>=? AND mb.work_date<=? ${mbLc ? 'AND ' + mbLc : ''}`).all(...mbArgs);
   const missedByUD = new Map();
   for (const m of mbRows) { const k = m.user_id + '|' + m.work_date; if (!missedByUD.has(k)) missedByUD.set(k, []); missedByUD.get(k).push(m); }
 
@@ -735,10 +778,10 @@ router.get('/shift-detail', requireRole(ROLES.REPORTS), (req, res) => {
 // own location, admins/exec see all (or filter by location_id). Newest first, capped.
 const OPS_ALERT_CAP = 3000;
 router.get('/ops-alerts', requireRole(ROLES.REPORTS), (req, res) => {
-  const { locId } = scope(req);
+  const { ids, locId } = scope(req);
   const { start, end } = dateRange(req);
   const conds = ['a.alert_date>=?', 'a.alert_date<=?'], args = [start, end];
-  if (locId) { conds.push('a.location_id=?'); args.push(locId); }
+  { const lc = locCond(ids, 'a.location_id', args); if (lc) conds.push(lc); }
   if (req.query.category) { conds.push('a.category=?'); args.push(String(req.query.category)); }
   if (req.query.type) { conds.push('a.type=?'); args.push(String(req.query.type)); }
   const staffQ = String(req.query.staff || '').trim();

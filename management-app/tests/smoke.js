@@ -1692,6 +1692,31 @@ const check = (name, ok, detail = '') => {
     check('extra-location manager can schedule at that store', r.status === 200, await r.text());
     xLocs = await j(await fetch(base + '/api/locations', { headers: H(xLogin) }));
     check('extra location now appears in the manager list', (xLocs || []).map(l => String(l.id)).includes(String(loc2)) && xLocs.length === 2, 'ids=' + (xLocs || []).map(l => l.id).join(','));
+
+    // ── Reports honour the manager's full accessible set (home + extras) ──
+    // With loc2 granted, the manager's reports span BOTH stores by default and can narrow to
+    // either — and a store they can't access can never widen their scope. Prove it on
+    // shift-detail (scheduled shifts). A week's Saturday start is always ≤ today, so a shift
+    // placed on wkX.days[0] is inside the report's default range.
+    const sjName = 'Pho Ha Noi — San Jose', milName = 'Pho Ha Noi — Milpitas';
+    const loc3 = byName['Pho Ha Noi — Cupertino'];   // a store this manager can NOT access
+    const tgtHome = await j(await fetch(base + '/api/staff', { method: 'POST', headers: H(token), body: JSON.stringify({ name: 'Sched Home A', phone: '5105550095', email: 'schedhomea@phohanoi.com', password: 'Password123!', role: 'server', location_id: loc1 }) }));
+    await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(xLogin), body: JSON.stringify({ user_id: tgtHome.id, location_id: loc1, shift_date: wkX.days[0], start_time: '09:00', end_time: '17:00' }) });
+    await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(xLogin), body: JSON.stringify({ user_id: tgtA.id, location_id: loc2, shift_date: wkX.days[0], start_time: '09:00', end_time: '17:00' }) });
+    const sdLocs = (d) => [...new Set((d.staff || []).flatMap(s => (s.rows || []).map(x => x.loc)).filter(Boolean))];
+    const sdAll = await j(await fetch(base + '/api/reports/shift-detail', { headers: H(xLogin) }));
+    check('reports: multi-store manager sees BOTH their stores by default (no leak)',
+      sdLocs(sdAll).includes(sjName) && sdLocs(sdAll).includes(milName) && sdLocs(sdAll).every(n => n === sjName || n === milName) && sdAll.location_id === null,
+      'locs=' + sdLocs(sdAll).join('|') + ' echo=' + sdAll.location_id);
+    const sdMil = await j(await fetch(base + `/api/reports/shift-detail?location_id=${loc2}`, { headers: H(xLogin) }));
+    check('reports: manager can narrow to just the extra store',
+      sdLocs(sdMil).length > 0 && sdLocs(sdMil).every(n => n === milName) && String(sdMil.location_id) === String(loc2),
+      'locs=' + sdLocs(sdMil).join('|') + ' echo=' + sdMil.location_id);
+    const sdDenied = await j(await fetch(base + `/api/reports/shift-detail?location_id=${loc3}`, { headers: H(xLogin) }));
+    check('reports: a non-accessible store is ignored — scope never widens',
+      sdDenied.location_id === null && sdLocs(sdDenied).every(n => n === sjName || n === milName),
+      'locs=' + sdLocs(sdDenied).join('|') + ' echo=' + sdDenied.location_id);
+
     // Revoking the grant locks them back out.
     r = await fetch(base + `/api/staff/${xMgr.id}`, { method: 'PUT', headers: H(token), body: JSON.stringify({ extra_location_ids: [] }) });
     r = await fetch(base + `/api/schedule/week?location_id=${loc2}`, { headers: H(xLogin) });
