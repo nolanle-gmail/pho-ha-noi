@@ -1829,6 +1829,22 @@ const check = (name, ok, detail = '') => {
     const repTs = await j(await fetch(base + '/api/reports/timesheets', { headers: H(token) }));
     check('timesheets report', repTs.total_hours > 0 && repTs.total_labor_cost > 0 && repTs.by_staff.length >= 3, JSON.stringify({ h: repTs.total_hours, cost: repTs.total_labor_cost, staff: repTs.by_staff.length }));
     check('timesheets report carries the gsheet flag', typeof repTs.gsheet === 'boolean', 'gsheet=' + JSON.stringify(repTs.gsheet));
+    // Staff filter: the report offers a staff dropdown and can narrow to one individual.
+    check('timesheets report offers a staff dropdown (id + name)', Array.isArray(repTs.staff_options) && repTs.staff_options.length >= 3
+      && repTs.staff_options.every(o => o.id && typeof o.name === 'string'), 'opts=' + (repTs.staff_options || []).length);
+    {
+      const pick = repTs.by_staff[0];                         // an individual with hours in range
+      const one = await j(await fetch(base + `/api/reports/timesheets?user_id=${pick.user_id}`, { headers: H(token) }));
+      check('timesheets report narrows to the selected individual only', one.user_id === pick.user_id
+        && one.by_staff.length === 1 && one.by_staff[0].user_id === pick.user_id
+        && Math.abs(one.total_hours - pick.hours) < 0.01, JSON.stringify({ staff: one.by_staff.length, h: one.total_hours, want: pick.hours }));
+      check('staff dropdown stays complete when filtered to one person (can switch back)', Array.isArray(one.staff_options)
+        && one.staff_options.length === repTs.staff_options.length);
+      // Detail (individual printouts) honours the filter too.
+      const det = await j(await fetch(base + `/api/reports/timesheets/detail?user_id=${pick.user_id}`, { headers: H(token) }));
+      check('individual printouts honour the staff filter (one sheet)', Array.isArray(det.staff) && det.staff.length === 1 && det.staff[0].user_id === pick.user_id,
+        JSON.stringify({ sheets: (det.staff || []).length }));
+    }
     // Google-Sheet export is gracefully gated off when no service account is configured (smoke env).
     r = await fetch(base + '/api/reports/timesheets/gsheet', { method: 'POST', headers: H(token), body: '{}' });
     check('gsheet export is gated off without credentials (501)', r.status === 501, 'status=' + r.status);

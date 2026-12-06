@@ -7360,7 +7360,7 @@ async function renderCosting() {
 
 // ── Reports module (horizontal tabs) ───────────────────────────────────────
 const REPORT_TABS = [['inventory', 'Items'], ['sales', 'Sales'], ['analytics', 'Analytics'], ['timesheets', 'Timesheets'], ['shiftdetail', 'Shift Detail'], ['payments', 'Payments'], ['attendance', 'Attendance'], ['noshows', 'No-shows'], ['alerts', 'Alerts Log'], ['breaks', 'Breaks'], ['conflicts', 'Conflicts'], ['hoursack', 'Acknowledgments'], ['documents', 'Documents'], ['waitlist', 'Waitlist']];
-const reportFilter = { loc: '', start: daysAgoISO(29), end: daysAgoISO(0) };
+const reportFilter = { loc: '', start: daysAgoISO(29), end: daysAgoISO(0), staff: '' };
 function daysAgoISO(n) { return new Date(Date.now() - n * 86400000).toISOString().slice(0, 10); }
 
 function renderReportTabs() {
@@ -7388,7 +7388,7 @@ function myReportLocations() {
   const ids = new Set([String(S.user.location_id), ...((S.user.extra_location_ids || []).map(String))]);
   return { all: false, locs: (S.locations || []).filter(l => ids.has(String(l.id))) };
 }
-function reportFilters(withDates) {
+function reportFilters(withDates, extra) {
   const my = myReportLocations();
   // Show the location picker to a see-all viewer (every store) OR to a manager who works at
   // more than one store (home + extras) so they can view all their stores together or pick
@@ -7397,16 +7397,20 @@ function reportFilters(withDates) {
   const allLabel = my.all ? `All ${(S.locations || []).length} locations` : 'All my locations';
   const loc = showLoc ? `<div class="field"><label>Location</label><select id="rfLoc"><option value="">${allLabel}</option>${my.locs.map(l => `<option value="${l.id}" ${String(reportFilter.loc) === String(l.id) ? 'selected' : ''}>${esc(shortLoc(l.name))}</option>`).join('')}</select></div>` : '';
   const dates = withDates ? `<div class="field"><label>From</label><input id="rfStart" type="date" value="${reportFilter.start}"></div><div class="field"><label>To</label><input id="rfEnd" type="date" value="${reportFilter.end}"></div>` : '';
-  return (loc || dates) ? `<div class="filters">${loc}${dates}</div>` : '';
+  // `extra` lets a specific report append its own fields (e.g. the Timesheet staff picker) after To,
+  // inside the same filter row, without putting them on every report tab.
+  const ex = extra || '';
+  return (loc || dates || ex) ? `<div class="filters">${loc}${dates}${ex}</div>` : '';
 }
 function wireReportFilters(withDates) {
   const bind = () => { const l = $('rfLoc'); if (l) reportFilter.loc = l.value; if (withDates) { reportFilter.start = $('rfStart').value; reportFilter.end = $('rfEnd').value; } renderReportModule(); };
   ['rfLoc', 'rfStart', 'rfEnd'].forEach(id => { const el = $(id); if (el) el.onchange = bind; });
 }
-function reportQuery(withDates) {
+function reportQuery(withDates, withStaff) {
   const p = new URLSearchParams();
   if (reportFilter.loc) p.set('location_id', reportFilter.loc);
   if (withDates) { if (reportFilter.start) p.set('start', reportFilter.start); if (reportFilter.end) p.set('end', reportFilter.end); }
+  if (withStaff && reportFilter.staff) p.set('user_id', reportFilter.staff);
   const s = p.toString(); return s ? '?' + s : '';
 }
 function barTable(rows) {
@@ -7471,10 +7475,16 @@ async function renderRepAnalytics() {
 }
 
 async function renderRepTimesheets() {
-  const d = await api('/reports/timesheets' + reportQuery(true));
+  const d = await api('/reports/timesheets' + reportQuery(true, true));
   const locName = reportFilter.loc ? (shortLoc((S.locations.find(l => String(l.id) === String(reportFilter.loc)) || {}).name) || 'Selected location') : (myReportLocations().all ? 'All locations' : 'All my locations');
   const showByLoc = (d.by_location || []).length > 1;
-  $('view').innerHTML = `${reportFilters(true)}
+  // Staff picker (after To): review one individual's timesheet. Options come from the report so they
+  // stay in sync with the location scope; "All staff" is the default. If the saved selection isn't in
+  // the current options (e.g. the location changed), fall back to All staff.
+  const opts = d.staff_options || [];
+  if (reportFilter.staff && !opts.some(o => String(o.id) === String(reportFilter.staff))) reportFilter.staff = '';
+  const staffField = `<div class="field"><label>Staff</label><select id="rfStaff" title="Review one staff member's timesheet, or all staff"><option value="">All staff</option>${opts.map(o => `<option value="${o.id}" ${String(reportFilter.staff) === String(o.id) ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>`;
+  $('view').innerHTML = `${reportFilters(true, staffField)}
     <div class="filters" style="align-items:flex-end">
       <button class="btn" id="tsRun">▶ Run report</button>
       <button class="btn ghost" id="tsCsv" ${d.by_staff.length ? '' : 'disabled'}>⬇ CSV</button>
@@ -7505,6 +7515,10 @@ async function renderRepTimesheets() {
       </tbody></table></div></div>` : ''}
     <p class="sub" style="margin-top:.8rem;color:var(--muted)">California daily rule, per calendar day: first ${d.ot_rule ? d.ot_rule.ot_after_h : 8}h = regular, the ${d.ot_rule ? d.ot_rule.ot_after_h : 8}–${d.ot_rule ? d.ot_rule.dt_after_h : 12}h band = <strong>OT</strong> at ${d.ot_rule ? d.ot_rule.ot_mult : 1.5}×, hours past ${d.ot_rule ? d.ot_rule.dt_after_h : 12} = <strong>DT</strong> at ${d.ot_rule ? d.ot_rule.dt_mult : 2}×. OT and DT are shown separately; gross pay applies each multiplier. Gross is 0 where a staffer’s hourly rate isn’t set. Completed shifts only.</p>`;
   wireReportFilters(true);
+  // Staff filter (timesheet-only): changing the location clears the staff pick so we never query a
+  // person who isn't in the newly chosen store; changing the staff pick re-runs for that individual.
+  if ($('rfLoc')) $('rfLoc').onchange = () => { reportFilter.loc = $('rfLoc').value; reportFilter.staff = ''; renderRepTimesheets(); };
+  if ($('rfStaff')) $('rfStaff').onchange = () => { reportFilter.staff = $('rfStaff').value; renderRepTimesheets(); };
   $('tsRun').onclick = renderRepTimesheets;
   $('tsCsv').onclick = () => exportTimesheets(d, locName, 'csv');
   $('tsXls').onclick = () => exportTimesheets(d, locName, 'xls');
@@ -7512,7 +7526,7 @@ async function renderRepTimesheets() {
   if ($('tsGlive')) $('tsGlive').onclick = async () => {
     const b = $('tsGlive'); if (b.disabled) return; const old = b.textContent; b.disabled = true; b.textContent = '⏳ Creating…';
     try {
-      const r = await api('/reports/timesheets/gsheet' + reportQuery(true), { method: 'POST', body: '{}' });
+      const r = await api('/reports/timesheets/gsheet' + reportQuery(true, true), { method: 'POST', body: '{}' });
       if (r && r.url) { try { window.open(r.url, '_blank', 'noopener'); } catch { /* popup blocked */ } toast(`Google Sheet created (${r.staff} staff) — opened in a new tab.`); }
       else toast('Sheet created but no link was returned.', true);
     } catch (e) { toast(e.message || 'Could not create the Google Sheet.', true); }
@@ -7530,7 +7544,7 @@ async function printIndividualTimesheets(locName) {
   const btn = $('tsPrint'); const old = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = '⏳ Building…'; }
   let d;
-  try { d = await api('/reports/timesheets/detail' + reportQuery(true)); }
+  try { d = await api('/reports/timesheets/detail' + reportQuery(true, true)); }
   catch (e) { toast(e.message || 'Could not build the printouts.', true); if (btn) { btn.disabled = false; btn.textContent = old; } return; }
   if (btn) { btn.disabled = false; btn.textContent = old; }
   if (!d.staff || !d.staff.length) { toast('No clocked hours in this range to print.', true); return; }

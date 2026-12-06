@@ -126,8 +126,23 @@ const tsHrs = (m) => Math.round(m / 60 * 100) / 100;
 // date range. Shared by the GET report and the Google-Sheet export.
 function timesheetReport(req) {
   const { ids, locId } = scope(req); const { start, end } = dateRange(req);
+  // Optional: narrow the whole report (staff table, per-location roll-up and totals) to ONE staff
+  // member, for reviewing an individual's timesheet.
+  const uid = Number(req.query.user_id);
+  const hasUid = Number.isFinite(uid) && uid > 0;
+
+  // Staff dropdown source: everyone who has any clocked time in the viewer's location scope,
+  // date-INDEPENDENT, so the selected individual stays selectable when the date range changes.
+  // Scope-safe — only staff who've worked at an accessible location appear (a user outside scope
+  // has no rows here, and the main query below returns nothing for them anyway).
+  const optConds = ['t.worked_minutes IS NOT NULL'], optArgs = [];
+  { const lc = locCond(ids, 't.location_id', optArgs); if (lc) optConds.push(lc); }
+  const staff_options = db.prepare(`SELECT DISTINCT u.id, u.name FROM time_entries t JOIN users u ON u.id=t.user_id
+    WHERE ${optConds.join(' AND ')} ORDER BY u.name COLLATE NOCASE`).all(...optArgs);
+
   const conds = ['t.work_date>=?', 't.work_date<=?', 't.worked_minutes IS NOT NULL'], args = [start, end];
   { const lc = locCond(ids, 't.location_id', args); if (lc) conds.push(lc); }
+  if (hasUid) { conds.push('t.user_id=?'); args.push(uid); }
   const rows = db.prepare(`SELECT t.id, t.user_id, t.work_date, t.worked_minutes, t.location_id,
       (SELECT COALESCE(SUM(b.minutes),0) FROM time_entry_breaks b WHERE b.time_entry_id=t.id AND b.break_in_at IS NOT NULL) AS break_min,
       (SELECT COALESCE(SUM(b.over_limit_min),0) FROM time_entry_breaks b WHERE b.time_entry_id=t.id AND b.break_in_at IS NOT NULL) AS break_over,
@@ -214,6 +229,7 @@ function timesheetReport(req) {
     total_long_breaks: by_staff.reduce((a, r) => a + (r.long_breaks || 0), 0),
     total_missed_breaks: by_staff.reduce((a, r) => a + (r.missed_breaks || 0), 0),
     total_labor_cost: Math.round(tot.labor * 100) / 100, headcount: by_staff.length,
+    staff_options, user_id: hasUid ? uid : null,
     by_staff, by_location,
   };
 }
@@ -271,8 +287,14 @@ router.get('/timesheets/detail', requireRole(ROLES.REPORTS), (req, res) => {
   // Which staff to print: everyone who clocked completed time at the SELECTED store (when one
   // store is in scope), or everyone in scope (no store picked — a see-all viewer's "all
   // locations", or a multi-store manager's "all my locations").
+  const uid = Number(req.query.user_id);
+  const hasUid = Number.isFinite(uid) && uid > 0;
   let userIds = null;
-  if (locId) {
+  if (hasUid) {
+    // Reviewing one individual — print only their sheet (still covers all the locations they worked,
+    // bounded by the viewer's permission via the locCond below).
+    userIds = [uid];
+  } else if (locId) {
     userIds = db.prepare(`SELECT DISTINCT user_id FROM time_entries
       WHERE work_date>=? AND work_date<=? AND worked_minutes IS NOT NULL AND location_id=?`).all(start, end, locId).map(r => r.user_id);
     if (!userIds.length) return res.json({ start, end, location_id: Number(locId), generated_at: new Date().toISOString(), ot_rule: { ot_after_h: 8, dt_after_h: 12, ot_mult: TS_OT_MULT, dt_mult: TS_DT_MULT }, staff: [] });

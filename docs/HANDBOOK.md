@@ -898,7 +898,15 @@ Admin, HR, GM, Regional, Manager, …) work in a new **📝 Documents** section.
 
 **Payroll timesheet report** (Reports → Timesheets). Reads clocked hours straight from
 `time_entries` (completed shifts only — `worked_minutes` set), grouped per staff member,
-filterable by **location or all locations** + a date range. A **Run report** button
+filterable by **location or all locations**, a date range, and — since 2026-12-06 — an optional
+**Staff** picker (the filter row reads **Location · From · To · Staff**) to review **one
+individual's** timesheet. Picking a staffer narrows the whole report — the staff table, the
+gross-pay-by-location roll-up, the summary tiles, the CSV/Excel/Google-Sheets export **and** the
+individual printout — to that person (`GET /api/reports/timesheets?user_id=`); **All staff** is the
+default. The dropdown lists everyone with clocked time in the viewer's location scope and is
+**date-independent**, so the chosen person stays selectable as you change the range; it's rebuilt
+(and the pick cleared) when the location changes, so you never query a staffer outside the store in
+view. A **Run report** button
 refreshes it, and **CSV** / **Excel** (`.xls`) / **Google Sheets** export buttons hand the
 finance team a per-staff sheet — name, employee code, role, location, days,
 total/regular/OT/double-time hours, hourly rate and gross pay — plus a
