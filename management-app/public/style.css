@@ -95,8 +95,10 @@ tr.grp td { background: var(--gold-soft); font-weight: 800; color: var(--red); p
 .sched-head { align-items: center; margin-bottom: .8rem; flex-wrap: wrap; gap: .6rem; }
 .week-nav { display: flex; gap: .35rem; align-items: center; }
 .week-nav .btn { white-space: nowrap; }   /* keep "Next ›" / "Prev day" on one line */
-/* Time Clock day picker: match the sm nav buttons so the row lines up neatly. */
-.wk-datepick { padding: .35rem .6rem; font-size: .78rem; border: 1px solid var(--line); border-radius: 8px; font-family: inherit; line-height: 1.2; color: var(--ink); background: var(--surface, #fff); }
+/* Time Clock day picker: sized to match the sm nav buttons. The key fix is margin:0 — a native date
+   input carries a UA margin-bottom that otherwise inflates the flex line and pushes the control up,
+   so align-items:center lands it a few px high. With the margin gone + a matching height it lines up. */
+.wk-datepick { box-sizing: border-box; margin: 0; height: 1.85rem; padding: 0 .6rem; font-size: .78rem; border: 1px solid var(--line); border-radius: 8px; font-family: inherit; color: var(--ink); background: var(--surface, #fff); }
 .week-label { font-size: .95rem; }
 .sched-autoroll { margin: 0 0 1rem; font-size: .85rem; color: var(--muted); cursor: pointer; }
 .sched-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .6rem .8rem; margin: 0 0 .9rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface, #fff); font-size: .85rem; }

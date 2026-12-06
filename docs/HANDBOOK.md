@@ -2571,7 +2571,10 @@ of clicking Prev/Next repeatedly. It's wired to the same `go(iso)` the Prev/Toda
 calendar isn't interrupted. Frontend-only (`id="tcDatePick"` in `renderLocTimeClock`). SW **v280**. The
 picker is styled (`.wk-datepick`) to match the `.btn.sm` nav buttons, and the `.week-nav` row is
 `align-items:center` with the buttons set `white-space:nowrap` so "Next ›" / "Prev day" never wrap and the
-whole row lines up at the same height (2026-12-06, SW **v281**).
+whole row lines up at the same height (2026-12-06, SW **v281**). Follow-up: the native date input carried
+a UA **`margin-bottom`** that inflated the flex line and pushed the control a few px high under
+`align-items:center`; zeroing it (`.wk-datepick { margin:0 }`) plus a matching height makes the picker sit
+exactly level with the buttons and the day label (SW **v282**).
 
 **Clock-out time safeguard — no more phantom ~24-hour entries (2026-12-03).** When a manager enters
 or Adjusts a clock-out as an `HH:MM` time, the system has to decide whether it's "later today" or
