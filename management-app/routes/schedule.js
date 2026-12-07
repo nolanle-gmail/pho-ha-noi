@@ -126,6 +126,16 @@ function requestApprovers(locId) {
   return db.prepare(`SELECT id, role FROM users WHERE is_active=1 AND location_id=?`).all(locId)
     .filter(u => roleHasCap(u.role, 'manage') && !seesAllLocations(u.role)).map(u => u.id);
 }
+// Org-level people who ALSO get pinged on every time-off request (across all stores),
+// on top of the requester's local managers — owner's request (2026-12-06): everyone in
+// HR, plus the named admin(s) below. Named (not the whole 'admin' role) so the system /
+// IT admins aren't spammed. Both HR and admin carry the 'manage' cap, so they can act.
+const EXTRA_APPROVER_ADMINS = ['Dung Nguyen'];
+function extraApprovers() {
+  const ph = EXTRA_APPROVER_ADMINS.map(() => '?').join(',');
+  return db.prepare(`SELECT id FROM users WHERE is_active=1 AND (role='hr'${EXTRA_APPROVER_ADMINS.length ? ` OR (role='admin' AND name IN (${ph}))` : ''})`)
+    .all(...EXTRA_APPROVER_ADMINS).map(u => u.id);
+}
 function leaveDateList(start, end) { const out = []; for (let d = start; d <= end; d = addDays(d, 1)) { out.push(d); if (out.length > 366) break; } return out; }
 function fmtRange(a, b) { return a === b ? a : `${a} → ${b}`; }
 
@@ -153,7 +163,8 @@ router.post('/leave-requests', svcKeyOrJwt, (req, res) => {
   const r = db.prepare(`INSERT INTO leave_requests (user_id, location_id, kind, start_date, end_date, all_day, hours, reason) VALUES (?,?,?,?,?,?,?,?)`)
     .run(u.id, u.location_id, kind, start, end, allDay, hours, reason);
   const span = allDay ? fmtRange(start, end) : `${start} (${hours}h)`;
-  for (const mgr of requestApprovers(u.location_id)) {
+  const recipients = new Set([...requestApprovers(u.location_id), ...extraApprovers()]);
+  for (const mgr of recipients) {
     try { notify(u.id, mgr, 'Time-off request', `${u.name} requested ${LEAVE_LABEL[kind]} for ${span}. Review it under Messages → Requests.`); } catch { /* */ }
   }
   res.json({ success: true, id: r.lastInsertRowid });
@@ -1232,6 +1243,8 @@ function sweepWeeklyScheduleRoll() {
 
 module.exports = router;
 module.exports.sweepWeeklyScheduleRoll = sweepWeeklyScheduleRoll; // exported for tests/manual runs
+module.exports.requestApprovers = requestApprovers;               // exported for tests
+module.exports.extraApprovers = extraApprovers;                   // exported for tests
 // Roll the schedule forward weekly. Runs on startup and every 12h; the empty-week
 // guard dedupes, so the exact cadence only affects how soon after week-flip the
 // upcoming week is populated.

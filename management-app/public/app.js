@@ -175,8 +175,10 @@ async function boot() {
   const staffable = await api('/inventory/locations?type=staffable').catch(() => []);
   S.ckLocId = (staffable.find(l => l.type === 'central_kitchen') || {}).id || S.ckLocId || null;
   S.myLocType = S.user.location_id ? ((staffable.find(l => String(l.id) === String(S.user.location_id)) || {}).type || null) : null;
-  // HR documents assigned to me (drives the 📄 My Documents section + its pending badge + the gate).
-  try { const md = await api('/hrdocs/mine'); S.myDocCount = (md.documents || []).length; S.myDocPending = md.pending || 0; } catch { S.myDocCount = 0; S.myDocPending = 0; }
+  // HR documents assigned to me (drives the 📄 My Documents section + its pending badge).
+  // Non-blocking: don't hold up first paint for this — refresh the sidebar when it lands.
+  S.myDocCount = 0; S.myDocPending = 0;
+  api('/hrdocs/mine').then((md) => { S.myDocCount = (md.documents || []).length; S.myDocPending = md.pending || 0; renderSidebar(); }).catch(() => {});
   const picker = $('locPicker');
   const seesAll = roleScopeOf(S.user.role) === 'all';
   if (seesAll && S.locations.length) {
@@ -6143,6 +6145,7 @@ async function renderDocDetail(id) {
         <button class="btn sm" id="ddAssign">+ Assign staff</button>
         ${(c.pending + c.viewed) > 0 ? `<button class="btn ghost sm" id="ddRemind">🔔 Remind pending</button>` : ''}
         ${doc.status !== 'archived' ? `<button class="btn ghost sm" id="ddArchive">Archive</button>` : ''}
+        <button class="btn ghost sm" id="ddDelete" style="color:var(--danger,#b91c1c)">Delete</button>
       </div></div>
     <div class="section"><div class="table-wrap"><table><thead><tr><th>Staff</th><th>Status</th><th>Response / note</th><th></th></tr></thead>
       <tbody>${arows || '<tr><td colspan="4" class="empty">Not assigned to anyone yet.</td></tr>'}</tbody></table></div></div>`;
@@ -6151,6 +6154,16 @@ async function renderDocDetail(id) {
   $('ddAssign').onclick = () => openAssignPicker(id, false);
   if ($('ddRemind')) $('ddRemind').onclick = async () => { try { const r = await api(`/hrdocs/documents/${id}/remind`, { method: 'POST' }); toast(`Reminded ${r.reminded}`); } catch (e) { toast(e.message, true); } };
   if ($('ddArchive')) $('ddArchive').onclick = async () => { if (!confirm('Archive this document? Staff will no longer see it.')) return; try { await api(`/hrdocs/documents/${id}/archive`, { method: 'POST' }); toast('Archived'); S.docView = 'list'; renderDocsAuthor(); } catch (e) { toast(e.message, true); } };
+  if ($('ddDelete')) $('ddDelete').onclick = async () => {
+    const signed = c.signed || 0;
+    const msg = signed > 0
+      ? `Delete “${doc.title}” permanently?\n\n${signed} staff member(s) already signed it. This removes the document and its tracking here — but the signed copies already filed in each staffer's document folder are kept. This cannot be undone.\n\nTip: use Archive instead to hide it while keeping the tracking.`
+      : (doc.status === 'draft'
+        ? `Delete this draft permanently? This cannot be undone.`
+        : `Delete “${doc.title}” permanently? This removes the document and its assignment tracking. This cannot be undone.`);
+    if (!confirm(msg)) return;
+    try { await api(`/hrdocs/documents/${id}`, { method: 'DELETE' }); toast('Deleted'); S.docView = 'list'; S.docDetailId = null; renderDocsAuthor(); } catch (e) { toast(e.message, true); }
+  };
   $('view').querySelectorAll('[data-apdf]').forEach(b => b.onclick = async () => {
     try { const res = await fetch(`/api/hrdocs/documents/${id}/assignment/${b.dataset.apdf}/pdf`, { headers: { Authorization: 'Bearer ' + S.token } }); if (!res.ok) throw new Error('No signed copy.'); const url = URL.createObjectURL(await res.blob()); window.open(url, '_blank'); setTimeout(() => URL.revokeObjectURL(url), 60000); } catch (e) { toast(e.message, true); }
   });

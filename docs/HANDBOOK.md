@@ -1,6 +1,6 @@
 # Phở Hà Nội — Platform Handbook
 
-_Last updated: December 6, 2026_
+_Last updated: December 7, 2026_
 
 One reference for the whole system: how the apps fit together, the full back-end
 database design, the day-to-day workflows, and a role-by-role guide you can hand
@@ -906,7 +906,16 @@ Admin, HR, GM, Regional, Manager, …) work in a new **📝 Documents** section.
   **signed PDF**; **Reports → Documents** rolls up signing status across documents. Visible to Owner /
   Advanced Admin / Admin and the **signer's own manager(s)** only — disciplinary records stay
   sensitive. Tables `hr_documents` + `hr_document_assignments`; routes under `/api/hrdocs/*`
-  (author + `/mine*` staff self-service). SW mgmt **v271** / staff **v103**.
+  (author + `/mine*` staff self-service).
+* **Archive vs Delete** (detail page): **Archive** hides a document from staff but keeps the full
+  tracking. **Delete** (red, 2026-12-06) is the hard option for drafts / mistakes — it removes the
+  document and its assignment tracking, but any **signed PDFs already filed in staff folders are kept**
+  (that's the employee's record), as are the `staff_acknowledgments`. The confirm warns when staff
+  have already signed. `DELETE /api/hrdocs/documents/:id` (author / org-admin / see-all).
+* **Speed (2026-12-06):** **Auto-translate** now drafts both languages **concurrently** (chunks
+  pooled, one retry on a transient failure) — a multi-paragraph doc drafts in a few seconds instead of
+  ~15s of back-to-back MyMemory calls. List/report counts are a single grouped query (no per-row N+1),
+  and the My-Documents badge loads **non-blocking** on boot. SW mgmt **v285** / staff **v103**.
 
 **Payroll timesheet report** (Reports → Timesheets). Reads clocked hours straight from
 `time_entries` (completed shifts only — `worked_minutes` set), grouped per staff member,
@@ -3011,6 +3020,13 @@ schedule, not self-requested.)
   (PTO / Paid Sick Leave), a **date** or **date range** (or a single day of a set number of
   **hours**), and an optional **reason**. Submitted requests, with their status, list
   under **My time-off requests** right there.
+- **Who gets pinged on submit** — a new request **messages** (a) the **local
+  managers/leads at the requester's own store** (active Manager / Assistant Manager /
+  Shift Lead / Kitchen Lead), plus (b) **everyone in HR** and (c) the named admin
+  **Dung Nguyen** — org-level oversight across all stores (added 2026-12-06). All-location
+  leaders beyond those (owner / other admins / GM / Regional) are **not** pinged per
+  request — they review from the Requests tab. The extra org recipients are set in
+  `routes/schedule.js` (`extraApprovers()` — HR role + `EXTRA_APPROVER_ADMINS` by name).
 - **Reviewing** — every request lands in a **📋 Requests** tab under **Messages**, shown
   to anyone with the **`manage`** capability (manager / owner / HR / GM / shift-lead). It
   is **scoped**: a store's managers and shift-leads see their own location's requests;

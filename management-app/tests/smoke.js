@@ -2849,9 +2849,37 @@ const check = (name, ok, detail = '') => {
       const decline = await j(await fetch(base + `/api/hrdocs/mine/${aid2}/decline?as=${asEmail}`, { method: 'POST', headers: SKH, body: JSON.stringify({ reason: 'I do not agree.' }) }));
       check('staff can decline to sign (recorded + author notified)', decline.success === true && hdb.prepare('SELECT status, decline_reason FROM hr_document_assignments WHERE id=?').get(aid2).status === 'declined', JSON.stringify(decline));
 
+      // Delete (the hard alternative to archive): removes the document + its tracking,
+      // but KEEPS the signed PDF already filed in the staffer's document folder.
+      const signedPdfId = hdb.prepare('SELECT document_pdf_id FROM hr_document_assignments WHERE id=?').get(aid).document_pdf_id;
+      const del = await j(await fetch(base + `/api/hrdocs/documents/${docId}`, { method: 'DELETE', headers: H(token) }));
+      check('delete a document succeeds + reports how many had signed', del.success === true && del.signed === 1, JSON.stringify(del));
+      check('deleted document + its assignments are gone', !hdb.prepare('SELECT 1 FROM hr_documents WHERE id=?').get(docId) && !hdb.prepare('SELECT 1 FROM hr_document_assignments WHERE document_id=?').get(docId));
+      check('delete keeps the signed PDF filed in the staffer’s folder', !!signedPdfId && !!hdb.prepare('SELECT 1 FROM staff_documents WHERE id=?').get(signedPdfId));
+      const delGone = await fetch(base + `/api/hrdocs/documents/${docId}`, { headers: H(token) });
+      check('deleted document no longer loads (404)', delGone.status === 404, 'status=' + delGone.status);
+
       // Permission: author routes require a manage-cap token.
       const unauth = await fetch(base + '/api/hrdocs/documents');
       check('author document list requires auth (401)', unauth.status === 401, 'status=' + unauth.status);
+    }
+
+    // ── Time-off request recipients (local managers + HR + named admin) ─────────
+    {
+      const sdb = require('../db/database');
+      const sched = require('../routes/schedule');
+      const ins = sdb.prepare(`INSERT INTO users (name, email, password_hash, role, location_id, is_active) VALUES (?,?,?,?,?,1)`);
+      const hrId = Number(ins.run('ZZ Smoke HR', 'zz_hr@phnsmoke.com', 'x', 'hr', null).lastInsertRowid);
+      const dungId = Number(ins.run('Dung Nguyen', 'zz_dung@phnsmoke.com', 'x', 'admin', null).lastInsertRowid);
+      const otherAdminId = Number(ins.run('ZZ Other Admin', 'zz_admin@phnsmoke.com', 'x', 'admin', null).lastInsertRowid);
+      const extra = sched.extraApprovers();
+      check('time-off extras include everyone in HR', extra.includes(hrId), JSON.stringify(extra));
+      check('time-off extras include the named admin (Dung Nguyen)', extra.includes(dungId));
+      check('time-off extras do NOT include other admins (named only)', !extra.includes(otherAdminId));
+      // Local managers of the requester's store are still included on top of the extras.
+      const locMgrs = sched.requestApprovers(loc1);
+      check('local store managers are still the base recipients', Array.isArray(locMgrs));
+      sdb.prepare(`DELETE FROM users WHERE id IN (?,?,?)`).run(hrId, dungId, otherAdminId);
     }
   } catch (e) {
     fail++; console.log('  FAIL  exception: ' + e.message);

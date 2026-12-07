@@ -126,6 +126,16 @@ function counts(docId) {
   for (const r of rows) { c[r.status] = r.n; c.assigned += r.n; }
   return c;
 }
+// Status rollup for many documents in ONE query (avoids an N+1 per-row count on list views).
+function countsForDocs(ids) {
+  const out = new Map();
+  for (const id of ids) out.set(id, { assigned: 0, pending: 0, viewed: 0, signed: 0, declined: 0 });
+  if (!ids.length) return out;
+  const ph = ids.map(() => '?').join(',');
+  const rows = db.prepare(`SELECT document_id, status, COUNT(*) n FROM hr_document_assignments WHERE document_id IN (${ph}) GROUP BY document_id, status`).all(...ids);
+  for (const r of rows) { const c = out.get(r.document_id); if (c) { c[r.status] = r.n; c.assigned += r.n; } }
+  return out;
+}
 
 router.get('/documents', author, (req, res) => {
   const conds = [`kind='document'`], args = [];
@@ -142,7 +152,8 @@ router.get('/documents', author, (req, res) => {
     FROM hr_documents d LEFT JOIN locations l ON l.id=d.location_id LEFT JOIN users u ON u.id=d.author_id
     WHERE ${conds.join(' AND ')} ORDER BY d.id DESC`).all(...args);
   const today = localDate(DEFAULT_TZ);
-  res.json({ documents: rows.map((r) => { const c = counts(r.id); return { ...r, counts: c, overdue: !!(r.due_date && r.status === 'sent' && r.due_date < today && (c.pending + c.viewed) > 0) }; }) });
+  const cmap = countsForDocs(rows.map((r) => r.id));
+  res.json({ documents: rows.map((r) => { const c = cmap.get(r.id); return { ...r, counts: c, overdue: !!(r.due_date && r.status === 'sent' && r.due_date < today && (c.pending + c.viewed) > 0) }; }) });
 });
 
 router.post('/documents', author, (req, res) => {
@@ -215,16 +226,20 @@ router.post('/documents/:id/translate', author, async (req, res) => {
   if (!src || !src.body.trim()) return res.status(400).json({ error: `There is no ${from.toUpperCase()} content to translate from.` });
   const targets = Array.isArray(req.body && req.body.to) && req.body.to.length ? req.body.to.filter((l) => H.LANGS.includes(l) && l !== from) : H.LANGS.filter((l) => l !== from);
   const result = {}; let anyPartial = false;
-  for (const to of targets) {
+  // Translate every target language concurrently, and within each the body chunks +
+  // title in parallel too (bounded), so a multi-paragraph doc drafts in a few seconds
+  // instead of ~15s of back-to-back MyMemory calls. Failures still degrade gracefully.
+  await Promise.all(targets.map(async (to) => {
     try {
-      const tb = await H.translateLong(translate, src.body, from, to);
-      let tt = src.title;
-      try { const r = await translate(src.title.slice(0, 480), from, to); if (r && r.text) tt = r.text; } catch { /* keep source title */ }
+      const [tb, tt] = await Promise.all([
+        H.translateLong(translate, src.body, from, to),
+        (async () => { try { const r = await translate(src.title.slice(0, 480), from, to); return (r && r.text) ? r.text : src.title; } catch { return src.title; } })(),
+      ]);
       body[to] = { title: tt, body: tb.text };
       result[to] = { partial: tb.partial };
       if (tb.partial) anyPartial = true;
     } catch (e) { result[to] = { error: true }; }
-  }
+  }));
   db.prepare(`UPDATE hr_documents SET body=?, updated_at=datetime('now') WHERE id=?`).run(JSON.stringify(body), d.id);
   res.json({ success: true, body, result, partial: anyPartial, note: 'Machine-drafted — please review and edit each translation before sending.' });
 });
@@ -276,6 +291,21 @@ router.post('/documents/:id/archive', author, (req, res) => {
   res.json({ success: true });
 });
 
+// Permanently delete a document — the hard alternative to archiving, e.g. for a
+// draft or a document created by mistake. Removes the document and its assignment
+// tracking. Signed PDFs already filed in each staffer's document folder are KEPT
+// (that's the employee's record), as are the signing acknowledgments.
+router.delete('/documents/:id', author, (req, res) => {
+  const d = getDoc(req.params.id);
+  if (!d || d.kind !== 'document') return res.status(404).json({ error: 'Document not found.' });
+  if (!(d.author_id === req.user.id || isOrgAdmin(req) || userSeesAll(req))) return res.status(403).json({ error: 'You cannot delete this document.' });
+  const c = counts(d.id);
+  db.prepare(`DELETE FROM hr_document_assignments WHERE document_id=?`).run(d.id);
+  db.prepare(`DELETE FROM hr_documents WHERE id=?`).run(d.id);
+  try { auditLog(req, 'hrdoc_delete', 'hr_document', d.id, { title: d.title, status: d.status, signed: c.signed, assigned: c.assigned }); } catch { /* best-effort */ }
+  res.json({ success: true, signed: c.signed });
+});
+
 // Record a manager witness note on an assignment (e.g. "presented in person,
 // employee refused to sign"), optionally marking it declined.
 router.post('/documents/:id/assignment/:aid/witness', author, (req, res) => {
@@ -321,7 +351,8 @@ router.get('/report', author, (req, res) => {
     FROM hr_documents d LEFT JOIN locations l ON l.id=d.location_id LEFT JOIN users u ON u.id=d.author_id
     WHERE ${conds.join(' AND ')} ORDER BY d.id DESC`).all(...args);
   const today = localDate(DEFAULT_TZ);
-  res.json({ documents: rows.map((r) => { const c = counts(r.id); return { ...r, counts: c, overdue: !!(r.due_date && r.status === 'sent' && r.due_date < today && (c.pending + c.viewed) > 0) }; }) });
+  const cmap = countsForDocs(rows.map((r) => r.id));
+  res.json({ documents: rows.map((r) => { const c = cmap.get(r.id); return { ...r, counts: c, overdue: !!(r.due_date && r.status === 'sent' && r.due_date < today && (c.pending + c.viewed) > 0) }; }) });
 });
 
 // ════════════════════════════════ STAFF SIDE ════════════════════════════════

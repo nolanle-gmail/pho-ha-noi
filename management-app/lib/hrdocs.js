@@ -156,15 +156,30 @@ function chunkText(text, max = 450) {
   }
   return out;
 }
-async function translateLong(translateFn, text, from, to) {
+// Run async tasks with bounded concurrency, preserving the input order of results.
+async function mapPool(items, concurrency, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); } };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+  return out;
+}
+async function translateLong(translateFn, text, from, to, concurrency = 4) {
   if (!String(text || '').trim()) return { text: '', partial: false };
   const chunks = chunkText(text);
-  const parts = []; let partial = false;
-  for (const c of chunks) {
-    if (!c.trim()) { parts.push(c); continue; }
-    try { const r = await translateFn(c, from, to); parts.push(r && r.text ? r.text : c); if (!r || !r.text) partial = true; }
-    catch { parts.push(c); partial = true; }
-  }
+  let partial = false;
+  // Translate chunks a few at a time (order preserved). One retry absorbs the
+  // occasional transient failure/rate-limit; a chunk that still fails keeps its
+  // original text and flags `partial` so the author knows to check it.
+  const parts = await mapPool(chunks, concurrency, async (c) => {
+    if (!c.trim()) return c;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try { const r = await translateFn(c, from, to); if (r && r.text) return r.text; }
+      catch { /* fall through to retry / give up */ }
+      if (attempt === 0) await new Promise((res) => setTimeout(res, 400));
+    }
+    partial = true; return c;
+  });
   return { text: parts.join('\n'), partial };
 }
 
