@@ -610,6 +610,20 @@ td.num, th.num { text-align: right; }
 .modal h3 { margin: 0 0 1rem; }
 .modal label { display: block; font-size: .82rem; font-weight: 600; color: var(--muted); margin-bottom: .25rem; }
 .modal .actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .5rem; }
+
+/* Assign & send picker (HR documents) — one tidy row per staffer: a fixed-size
+   checkbox, the name filling the row, and the role aligned to the right. The
+   compound selector (.modal label.asg-row) is needed to beat ".modal label"
+   above, and the explicit checkbox size undoes the global "input { width:100% }"
+   that otherwise stretches the checkbox and pushes the name/role out of line. */
+.modal label.asg-row { display: flex; align-items: center; gap: .65rem; padding: .4rem .35rem; margin: 0; cursor: pointer; border-radius: 8px; font-weight: 400; }
+.modal label.asg-row:hover { background: var(--bg, #f7f3ec); }
+.asg-row input[type="checkbox"] { flex: 0 0 auto; width: 16px; height: 16px; margin: 0; padding: 0; accent-color: var(--red, #930B19); }
+.asg-row .asg-name { flex: 1 1 auto; min-width: 0; color: var(--ink); font-weight: 500; font-size: .9rem; }
+.asg-row .asg-role { flex: 0 0 auto; color: var(--muted); font-size: .72rem; white-space: nowrap; text-align: right; }
+.asg-loc { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; margin: .75rem 0 .2rem; font-weight: 700; color: var(--muted); font-size: .78rem; }
+.asg-loc:first-child { margin-top: .15rem; }
+.asg-loc a { font-weight: 500; font-size: .75rem; white-space: nowrap; }
 .toast { position: fixed; top: 1rem; right: 1rem; background: var(--ink); color: #fff; padding: .7rem 1rem; border-radius: 10px; z-index: 100; box-shadow: 0 8px 24px rgba(0,0,0,.25); font-size: .88rem; }
 .toast.bad { background: var(--out); }
 .actions-cell { display: flex; gap: .3rem; flex-wrap: wrap; align-items: center; }

@@ -6355,8 +6355,8 @@ async function openAssignPicker(docId, afterCreate) {
   staff = (staff || []).filter(s => s.is_active).sort((a, b) => (a.location_name || '').localeCompare(b.location_name || '') || (a.name || '').localeCompare(b.name || ''));
   const host = $('modalHost');
   const byLoc = {}; staff.forEach(s => { (byLoc[s.location_name || 'Unassigned'] = byLoc[s.location_name || 'Unassigned'] || []).push(s); });
-  const groups = Object.keys(byLoc).sort().map(loc => `<div style="margin:.4rem 0 .15rem;font-weight:700;color:var(--muted);font-size:.78rem">${esc(loc)} <a href="#" data-locall="${esc(loc)}" style="font-weight:500;font-size:.75rem">select all</a></div>`
-    + byLoc[loc].map(s => `<label style="display:flex;gap:.5rem;align-items:center;padding:.2rem 0;cursor:pointer"><input type="checkbox" class="asgChk" value="${s.id}" data-loc="${esc(loc)}" /> ${esc(s.name)} <span class="mono" style="color:var(--muted);font-size:.72rem">${esc(s.job_title || roleLabel(s.role))}</span></label>`).join('')).join('');
+  const groups = Object.keys(byLoc).sort().map(loc => `<div class="asg-loc"><span>${esc(loc)}</span><a href="#" data-locall="${esc(loc)}">select all</a></div>`
+    + byLoc[loc].map(s => `<label class="asg-row"><input type="checkbox" class="asgChk" value="${s.id}" data-loc="${esc(loc)}" /><span class="asg-name">${esc(s.name)}</span><span class="asg-role">${esc(s.job_title || roleLabel(s.role))}</span></label>`).join('')).join('');
   host.innerHTML = `<div class="modal-bg"><div class="modal" style="max-width:560px">
     <h3 style="margin:0 0 .3rem">Assign &amp; send</h3>
     <p class="sub" style="color:var(--muted);margin:0 0 .4rem">Choose who must review and sign this document. They'll be notified${afterCreate ? ', and the document will be locked from further edits' : ''}.</p>
