@@ -1228,6 +1228,53 @@ function migrate() {
     CREATE INDEX IF NOT EXISTS idx_job_app_notes ON job_application_notes(application_id, id);
   `);
 
+  // ── Careers page (public /careers) ──────────────────────────────────────────
+  // The public careers landing page = a shared "why work here" block (intro +
+  // benefits, admin-edited) plus a list of open job postings. Managers post
+  // openings for their own store; all-location leadership posts for any store or
+  // company-wide (location_id NULL). Each posting links to the /apply form.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS job_postings (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      title           TEXT NOT NULL,
+      location_id     INTEGER REFERENCES locations(id),   -- NULL = all locations / company-wide
+      employment_type TEXT,                               -- full_time|part_time|either|seasonal
+      pay_range       TEXT,
+      description     TEXT,
+      is_published    INTEGER NOT NULL DEFAULT 1,
+      posted_by       INTEGER REFERENCES users(id),
+      created_at      TEXT DEFAULT (datetime('now')),
+      updated_at      TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_job_postings ON job_postings(is_published, location_id, id);
+
+    -- Single shared row (id=1) of the careers-page intro + benefits. Admin-edited.
+    CREATE TABLE IF NOT EXISTS careers_content (
+      id         INTEGER PRIMARY KEY CHECK (id = 1),
+      headline   TEXT,
+      intro      TEXT,
+      benefits   TEXT,                                    -- JSON array of { title, text }
+      updated_at TEXT,
+      updated_by INTEGER REFERENCES users(id)
+    );
+  `);
+  // Seed a friendly default careers page the first time (idempotent).
+  try {
+    db.prepare(`INSERT OR IGNORE INTO careers_content (id, headline, intro, benefits, updated_at)
+      VALUES (1, ?, ?, ?, datetime('now'))`).run(
+      'Build your career with Phở Hà Nội',
+      "We're a growing family of Vietnamese restaurants, and our people are the heart of everything we serve. Whether you're just starting out or looking to grow into a leadership role, there's a place for you on our team.",
+      JSON.stringify([
+        { title: 'Flexible scheduling', text: 'We work with your availability — great for students, parents, and anyone balancing a busy life.' },
+        { title: 'Free & discounted meals', text: 'Enjoy the pho you help make, on us or at a steep discount every shift.' },
+        { title: 'Competitive pay + tips', text: 'Fair base pay plus a share of tips, with regular reviews as you grow.' },
+        { title: 'Room to grow', text: 'Many of our leads and managers started on the floor or in the kitchen. We promote from within.' },
+        { title: 'Paid training', text: "You'll be set up to succeed with hands-on training from day one." },
+        { title: 'A team that feels like family', text: 'Supportive coworkers, a positive environment, and a shared pride in great food.' },
+      ]),
+    );
+  } catch { /* table not migrated yet in this context */ }
+
   // ── Toast POS integration (read-only) ──────────────────────────────────────
   // Maps each of our locations to a Toast restaurant GUID, and records every data
   // pull so a sync can resume and be audited. The Toast API client itself is

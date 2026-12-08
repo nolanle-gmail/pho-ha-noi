@@ -2947,6 +2947,55 @@ const check = (name, ok, detail = '') => {
       check('application recipients include HR', rec.includes(hrId2), JSON.stringify(rec));
       sdb2.prepare(`DELETE FROM users WHERE id=?`).run(hrId2);
     }
+
+    // ── Careers page (public page + postings + content) ────────────────────────
+    {
+      const cauth = require('../lib/auth');
+      const cdb = require('../db/database');
+      // Public page ships with seeded default content.
+      const page0 = await j(await fetch(base + '/api/careers/page'));
+      check('careers page returns content + benefits', page0.content && Array.isArray(page0.content.benefits) && page0.content.benefits.length > 0);
+      check('careers page postings is an array', Array.isArray(page0.postings));
+
+      // Owner (all-location) creates a published posting for loc1.
+      const cr = await fetch(base + '/api/careers/postings', { method: 'POST', headers: H(token),
+        body: JSON.stringify({ title: 'Dishwasher', location_id: loc1, employment_type: 'part_time', pay_range: '$17/hr', description: 'Evenings', is_published: true }) });
+      const crJ = await j(cr); check('owner can create a posting', cr.status === 200 && crJ.id > 0, 'status=' + cr.status);
+      const postId = crJ.id;
+      const page1 = await j(await fetch(base + '/api/careers/page'));
+      check('published posting shows on the public page', (page1.postings || []).some(p => p.id === postId && p.title === 'Dishwasher'));
+
+      // A store manager is scoped to their OWN location on create (and can't edit shared content).
+      const mId = Number(cdb.prepare(`INSERT INTO users (name, email, password_hash, role, location_id, is_active) VALUES (?,?,?,?,?,1)`).run('ZZ Careers Mgr', 'zz_cmgr@phnsmoke.com', 'x', 'manager', loc2).lastInsertRowid);
+      const mTok = cauth.signToken({ id: mId, name: 'ZZ Careers Mgr', role: 'manager', location_id: loc2 });
+      const mCreate = await j(await fetch(base + '/api/careers/postings', { method: 'POST', headers: H(mTok), body: JSON.stringify({ title: 'Busser', location_id: loc1 }) }));
+      check('manager can create a posting', mCreate.success === true);
+      const mList = await j(await fetch(base + '/api/careers/postings', { headers: H(mTok) }));
+      const mBusser = (mList.postings || []).find(p => p.title === 'Busser');
+      check('manager posting is forced to their own store (not loc1)', mBusser && mBusser.location_id === loc2);
+      check('manager cannot edit shared content (flag false)', mList.can_edit_content === false);
+
+      const mContent = await fetch(base + '/api/careers/content', { method: 'PUT', headers: H(mTok), body: JSON.stringify({ headline: 'x' }) });
+      check('manager content edit is forbidden (403)', mContent.status === 403, 'status=' + mContent.status);
+
+      // Owner (org cap) may edit the shared intro + benefits; it reflects publicly.
+      const oContent = await fetch(base + '/api/careers/content', { method: 'PUT', headers: H(token),
+        body: JSON.stringify({ headline: 'Join Pho Ha Noi', intro: 'Come grow with us.', benefits: [{ title: 'Tips', text: 'Share the pool' }] }) });
+      check('owner can edit careers content (200)', oContent.status === 200, 'status=' + oContent.status);
+      const page2 = await j(await fetch(base + '/api/careers/page'));
+      check('content edit reflects on the public page', page2.content.headline === 'Join Pho Ha Noi' && page2.content.benefits.length === 1);
+
+      // Unpublishing hides the posting from the public page.
+      await fetch(base + `/api/careers/postings/${postId}`, { method: 'PUT', headers: H(token), body: JSON.stringify({ is_published: false }) });
+      const page3 = await j(await fetch(base + '/api/careers/page'));
+      check('unpublished posting is hidden from the public page', !(page3.postings || []).some(p => p.id === postId));
+
+      // Management list requires auth.
+      const noAuth = await fetch(base + '/api/careers/postings');
+      check('careers postings list requires auth (401)', noAuth.status === 401, 'status=' + noAuth.status);
+      // (No user cleanup: this is the last block on a throwaway temp DB, and the
+      // manager's POSTs leave audit/activity-log rows that reference the user.)
+    }
   } catch (e) {
     fail++; console.log('  FAIL  exception: ' + e.message);
   } finally {

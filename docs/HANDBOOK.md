@@ -950,6 +950,28 @@ and the right people can screen them, prepare for interviews, and track backgrou
   flagged) + note, a **notes thread**, and résumé download. Status/search tabs filter **client-side**
   (fetch-once cache) so they're instant. **Deleting** an application is **org-admin only**. SW mgmt **v287**.
 
+### 📣 Careers — public careers page + job postings (built 2026-12-08)
+
+A public **careers landing page** your team manages from the console, separate from the application
+form. `/apply` = the form; **`/careers`** = the "come work with us" marketing page that lists current
+openings (each **Apply** button deep-links to `/apply?loc=<id>`).
+
+* **Public page (no login):** `public/careers.html`, served at `/careers` — a branded hero (headline +
+  intro), a **"Why work with us"** benefits grid, and the **open positions** list. When there are no
+  openings it still shows the benefits + a "submit a general application" link. Reads `GET /api/careers/page`.
+* **Storage:** `job_postings` (title, `location_id` NULL = company-wide, employment type, pay range,
+  description, `is_published`, posted_by) + a single-row `careers_content` table (headline, intro,
+  benefits JSON) seeded with a friendly default on first boot. Routes in `routes/careers.js`, mounted
+  `/api/careers` before the core router.
+* **Managing postings (console → 📣 Careers, manage cap):** create / edit / delete / publish openings.
+  **Store managers are scoped to their OWN location** (a new posting is forced to their store; they
+  can't edit another store's or a company-wide posting — those show read-only); **all-location
+  leadership** (HR, Admin, GM, Owner) can post for any store or company-wide. Each row shows location,
+  type/pay, and a Published/Hidden badge.
+* **Editing the shared intro + benefits** (the "Edit intro & benefits" button + `PUT /api/careers/content`)
+  is **org-admins only** (Admin / HR / Owner) — store managers manage postings but not the company blurb.
+* SW mgmt **v289**.
+
 **Payroll timesheet report** (Reports → Timesheets). Reads clocked hours straight from
 `time_entries` (completed shifts only — `worked_minutes` set), grouped per staff member,
 filterable by **location or all locations**, a date range, and — since 2026-12-06 — an optional

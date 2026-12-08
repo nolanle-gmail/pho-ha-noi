@@ -287,6 +287,7 @@ const SECTIONS = [
   ['serviceflow', '⏱️', 'Service Flow', 'manage'],
   ['documents', '📝', 'Documents', 'manage'],
   ['applicants', '🗂️', 'Applicants', 'manage'],
+  ['careers', '📣', 'Careers', 'manage'],
   // 🔒 Advanced-Admin-only ("secret") sections — gated by the exec cap, so only the
   // Owner and Advanced Admins see them. Integrations moved here from 'org' (2026-11-24).
   ['financials', '💰', 'Financials', 'exec'],
@@ -460,6 +461,7 @@ function showSection(section) {
   if (section === 'myhours') { S._hoursAuto = true; S.hoursAnchor = null; S.hoursKind = 'daily'; renderMyHoursMgmt(); return; }
   if (section === 'documents') { S.docView = 'list'; S.docDetailId = null; invalidateDocCache(); renderDocsAuthor(); return; }
   if (section === 'applicants') { S.appView = 'list'; S.appDetailId = null; invalidateAppCache(); renderApplicants(); return; }
+  if (section === 'careers') { renderCareers(); return; }
   if (section === 'mydocs') { renderMyDocs(); return; }
   const fn = { overview: renderOverview, myschedule: renderMySchedule, mytasks: renderMyTasks, mytables: renderMyTables, alerts: renderMyAlerts, myhours: renderMyHoursMgmt, scan: renderStaffScan, deliveries: renderDeliveries, distribution: renderDistribution, integrations: renderIntegrations, financials: renderFinancials, salesanalytics: renderToastAnalytics, toastorders: renderToastOrders, serviceflow: renderServiceFlow }[section];
   (fn || (() => renderPlaceholder(meta ? meta[2] : 'Section', '📄', '')))();
@@ -6346,6 +6348,99 @@ async function renderAppDetail(id) {
   $('apAddNote').onclick = async () => {
     const note = $('apNoteText').value.trim(); if (!note) return;
     try { await api(`/apply/applications/${id}/notes`, { method: 'POST', body: JSON.stringify({ note }) }); $('apNoteText').value = ''; renderAppDetail(id); } catch (e) { toast(e.message, true); }
+  };
+}
+
+// ── Careers (public /careers page: openings + "why work here" benefits) ───────────
+const CAREERS_EMP_LBL = { full_time: 'Full-time', part_time: 'Part-time', either: 'Either', seasonal: 'Seasonal / Temporary' };
+
+async function renderCareers() {
+  let d; try { d = await api('/careers/postings'); } catch (e) { $('view').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const postings = d.postings || [];
+  const content = d.content || {};
+  const canContent = !!d.can_edit_content;
+  const careersUrl = location.origin + '/careers';
+  const rows = postings.map(p => `<tr>
+    <td><strong>${esc(p.title)}</strong>${p.description ? `<div class="sub" style="color:var(--muted);font-size:.72rem;max-width:42ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.description)}</div>` : ''}</td>
+    <td>${esc(p.location || 'All locations')}</td>
+    <td>${CAREERS_EMP_LBL[p.employment_type] || '—'}${p.pay_range ? `<div class="sub" style="color:var(--muted);font-size:.72rem">${esc(p.pay_range)}</div>` : ''}</td>
+    <td>${p.is_published ? '<span class="badge ok">Published</span>' : '<span class="badge gray">Hidden</span>'}</td>
+    <td style="white-space:nowrap">${p.can_edit ? `<button class="btn sm ghost" data-pedit="${p.id}">Edit</button> <button class="btn sm ghost" data-pdel="${p.id}" style="color:var(--danger,#b91c1c)">Delete</button>` : '<span class="sub" style="color:var(--muted);font-size:.72rem">read-only</span>'}</td></tr>`).join('');
+  $('view').innerHTML = `
+    <div class="overview-hero"><h2>Careers</h2><p>Post open positions and the perks of working at Phở Hà Nội. Everything here appears on your public <strong>/careers</strong> page, and each opening links to the application form.</p></div>
+    <div class="row-between" style="margin:.2rem 0 .7rem;flex-wrap:wrap;gap:.5rem;align-items:center">
+      <a href="${careersUrl}" target="_blank" rel="noopener" class="btn sm ghost">↗ View public page</a>
+      <div style="display:flex;gap:.4rem;flex-wrap:wrap">${canContent ? '<button class="btn sm ghost" id="carContent">✎ Edit intro &amp; benefits</button>' : ''}<button class="btn" id="carNew">+ New posting</button></div>
+    </div>
+    <div class="section"><div class="table-wrap"><table><thead><tr><th>Position</th><th>Location</th><th>Type / pay</th><th>Status</th><th></th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="5" class="empty">No job openings yet. Tap “New posting” to create one — it’ll appear on your public /careers page.</td></tr>'}</tbody></table></div></div>`;
+  $('carNew').onclick = () => openPostingEditor(null);
+  if ($('carContent')) $('carContent').onclick = () => openContentEditor(content);
+  $('view').querySelectorAll('[data-pedit]').forEach(b => b.onclick = () => openPostingEditor(postings.find(p => p.id === +b.dataset.pedit)));
+  $('view').querySelectorAll('[data-pdel]').forEach(b => b.onclick = async () => {
+    const p = postings.find(x => x.id === +b.dataset.pdel); if (!p) return;
+    if (!confirm(`Delete the “${p.title}” posting? This removes it from your careers page.`)) return;
+    try { await api(`/careers/postings/${p.id}`, { method: 'DELETE' }); toast('Deleted'); renderCareers(); } catch (e) { toast(e.message, true); }
+  });
+}
+
+async function careersMeta() { if (!S._careersMeta) S._careersMeta = await api('/careers/meta'); return S._careersMeta; }
+
+async function openPostingEditor(posting) {
+  let meta; try { meta = await careersMeta(); } catch (e) { toast(e.message, true); return; }
+  const host = $('modalHost'); const edit = !!posting; const p = posting || {};
+  const locField = meta.sees_all
+    ? `<label class="fl">Location</label><select id="poLoc"><option value="">All locations (company-wide)</option>${meta.locations.map(l => `<option value="${l.id}" ${p.location_id === l.id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>`
+    : `<label class="fl">Location</label><input type="text" value="${esc((meta.locations[0] && meta.locations[0].name) || 'Your store')}" disabled>`;
+  host.innerHTML = `<div class="modal-bg"><div class="modal" style="max-width:520px">
+    <h3 style="margin:0 0 .6rem">${edit ? 'Edit posting' : 'New posting'}</h3>
+    <div class="err" id="poErr"></div>
+    <label class="fl">Position / title</label><input type="text" id="poTitle" list="poPositions" value="${esc(p.title || '')}" placeholder="e.g. Line Cook">
+    <datalist id="poPositions">${meta.positions.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    ${locField}
+    <label class="fl">Employment type</label><select id="poType"><option value="">— Select —</option>${meta.employment_types.map(e => `<option value="${e.key}" ${p.employment_type === e.key ? 'selected' : ''}>${e.label}</option>`).join('')}</select>
+    <label class="fl">Pay range (optional)</label><input type="text" id="poPay" value="${esc(p.pay_range || '')}" placeholder="e.g. $18–22/hr + tips">
+    <label class="fl">Description</label><textarea id="poDesc" rows="4" placeholder="What the role involves, shift times, what you’re looking for…">${esc(p.description || '')}</textarea>
+    <label class="chk" style="display:flex;align-items:center;gap:.5rem;margin-top:.6rem;font-weight:400;color:var(--ink)"><input type="checkbox" id="poPub" ${p.is_published === 0 ? '' : 'checked'}> <span>Published (visible on the careers page)</span></label>
+    <div class="actions" style="justify-content:flex-end;margin-top:.9rem"><button class="btn ghost" id="poCancel">Cancel</button><button class="btn" id="poSave">${edit ? 'Save' : 'Create'}</button></div>
+  </div></div>`;
+  const close = () => { host.innerHTML = ''; };
+  $('poCancel').onclick = close;
+  host.querySelector('.modal-bg').onclick = (e) => { if (e.target.classList.contains('modal-bg')) close(); };
+  $('poSave').onclick = async () => {
+    const body = { title: $('poTitle').value, employment_type: $('poType').value, pay_range: $('poPay').value, description: $('poDesc').value, is_published: $('poPub').checked };
+    if (meta.sees_all && $('poLoc')) body.location_id = $('poLoc').value || null;
+    if (!body.title.trim()) { $('poErr').textContent = 'A job title is required.'; return; }
+    try { await api(edit ? `/careers/postings/${p.id}` : '/careers/postings', { method: edit ? 'PUT' : 'POST', body: JSON.stringify(body) }); close(); toast(edit ? 'Saved' : 'Posted'); renderCareers(); } catch (e) { $('poErr').textContent = e.message; }
+  };
+}
+
+async function openContentEditor(content) {
+  const host = $('modalHost');
+  const benefits = (Array.isArray(content.benefits) && content.benefits.length) ? content.benefits : [{ title: '', text: '' }];
+  const benRow = (b) => `<div class="ben-row" style="border:1px solid var(--line,#e5e7eb);border-radius:10px;padding:.5rem .6rem;margin:.4rem 0">
+    <input type="text" class="ben-title" value="${esc(b.title || '')}" placeholder="Benefit title (e.g. Free meals)" style="margin-bottom:.3rem">
+    <textarea class="ben-text" rows="2" placeholder="Short description (optional)">${esc(b.text || '')}</textarea>
+    <div style="text-align:right"><button type="button" class="btn sm ghost ben-del" style="color:var(--danger,#b91c1c)">Remove</button></div></div>`;
+  host.innerHTML = `<div class="modal-bg"><div class="modal modal-wide" style="max-width:640px;max-height:88vh;overflow:auto">
+    <h3 style="margin:0 0 .6rem">Careers page — intro &amp; benefits</h3>
+    <div class="err" id="ccErr"></div>
+    <label class="fl">Headline</label><input type="text" id="ccHead" value="${esc(content.headline || '')}" placeholder="Build your career with Phở Hà Nội">
+    <label class="fl">Intro paragraph</label><textarea id="ccIntro" rows="3" placeholder="A welcoming sentence or two about working here.">${esc(content.intro || '')}</textarea>
+    <label class="fl" style="margin-top:.6rem">Benefits / perks</label>
+    <div id="ccBenefits">${benefits.map(benRow).join('')}</div>
+    <button type="button" class="btn sm ghost" id="ccAdd">+ Add benefit</button>
+    <div class="actions" style="justify-content:flex-end;margin-top:.9rem"><button class="btn ghost" id="ccCancel">Cancel</button><button class="btn" id="ccSave">Save</button></div>
+  </div></div>`;
+  const close = () => { host.innerHTML = ''; };
+  const wireDel = () => host.querySelectorAll('.ben-del').forEach(b => b.onclick = () => { if (host.querySelectorAll('.ben-row').length > 1) b.closest('.ben-row').remove(); });
+  wireDel();
+  $('ccAdd').onclick = () => { const div = document.createElement('div'); div.innerHTML = benRow({}); $('ccBenefits').appendChild(div.firstElementChild); wireDel(); };
+  $('ccCancel').onclick = close;
+  host.querySelector('.modal-bg').onclick = (e) => { if (e.target.classList.contains('modal-bg')) close(); };
+  $('ccSave').onclick = async () => {
+    const list = [...host.querySelectorAll('.ben-row')].map(r => ({ title: r.querySelector('.ben-title').value.trim(), text: r.querySelector('.ben-text').value.trim() })).filter(b => b.title || b.text);
+    try { await api('/careers/content', { method: 'PUT', body: JSON.stringify({ headline: $('ccHead').value, intro: $('ccIntro').value, benefits: list }) }); close(); toast('Saved'); renderCareers(); } catch (e) { $('ccErr').textContent = e.message; }
   };
 }
 
