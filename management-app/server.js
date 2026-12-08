@@ -67,6 +67,11 @@ app.get('/Floorplan/:slug', (req, res) => res.sendFile(path.join(__dirname, 'pub
 app.get('/shiftboard', (req, res) => res.sendFile(path.join(__dirname, 'public', 'shiftboard.html')));
 app.get('/shiftboard/:slug', (req, res) => res.sendFile(path.join(__dirname, 'public', 'shiftboard.html')));
 
+// Public "Apply to work here" job-application form (no login). /apply and /careers
+// both serve the same page; the applicant picks which restaurant on the form.
+app.get('/apply', (req, res) => res.sendFile(path.join(__dirname, 'public', 'apply.html')));
+app.get('/careers', (req, res) => res.sendFile(path.join(__dirname, 'public', 'apply.html')));
+
 // Activity trail — records logins, writes, and denied attempts across the API.
 app.use(require('./lib/activity').activityLogger);
 
@@ -98,6 +103,9 @@ app.use('/api/timeclock', require('./routes/timeclock'));
 // Staff HR documents (manager-authored, e-signable). Mounted before the '/api' core
 // router so its staff self-service routes accept the Waitlist service key (?as=email).
 app.use('/api/hrdocs', require('./routes/hrdocs'));
+// Public job-application intake + reviewer side. Mounted before the '/api' core router
+// so the public submit/meta/résumé routes aren't caught by core's verifyToken.
+app.use('/api/apply', require('./routes/apply'));
 // Mounted before the '/api' core router: schedule's /mine accepts the Waitlist
 // service key (core's verifyToken would otherwise reject the keyless request).
 app.use('/api/schedule', require('./routes/schedule'));

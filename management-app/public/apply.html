@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Pho Ha Noi — Apply to Work With Us</title>
+<style>
+  :root{ --red:#930B19; --red-dark:#62070e; --gold:#cfa941; --bg:#f7f3ec; --surface:#fff;
+    --ink:#2a2320; --muted:#6b6058; --line:#e7dece; --ok:#16a34a; --ok-bg:#dcfce7;
+    --warn:#b45309; --warn-bg:#fef3c7; --err:#b42318; --err-bg:#fee2e2; }
+  *{ box-sizing:border-box; }
+  html,body{ margin:0; }
+  body{ background:linear-gradient(160deg,var(--red) 0%, var(--red-dark) 100%); color:var(--ink);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:4vh 14px 8vh; min-height:100vh; }
+  .card{ background:var(--surface); border-radius:22px; width:100%; max-width:760px; margin:0 auto;
+    padding:2rem 1.9rem 2.4rem; box-shadow:0 24px 60px rgba(0,0,0,.28); }
+  .brand{ text-align:center; margin-bottom:.4rem; }
+  .brand img.logo{ width:230px; max-width:72%; height:auto; }
+  h1{ text-align:center; font-size:1.5rem; margin:.4rem 0 .2rem; color:var(--red-dark); }
+  .lead{ text-align:center; color:var(--muted); font-size:1rem; margin:0 auto 1.6rem; max-width:46ch; line-height:1.5; }
+  h2{ font-size:1.05rem; color:var(--red-dark); margin:1.8rem 0 .2rem; border-bottom:2px solid var(--line); padding-bottom:.35rem; }
+  h2 .n{ display:inline-flex; align-items:center; justify-content:center; width:1.5rem; height:1.5rem; background:var(--red);
+    color:#fff; border-radius:50%; font-size:.85rem; margin-right:.5rem; vertical-align:middle; }
+  .sub{ color:var(--muted); font-size:.82rem; margin:.1rem 0 .9rem; }
+  label{ display:block; font-size:.82rem; color:var(--muted); font-weight:600; margin:.7rem 0 .3rem; }
+  label .req{ color:var(--red); }
+  input[type=text], input[type=email], input[type=tel], input[type=date], input[type=number], select, textarea{
+    width:100%; padding:.7rem .8rem; font-size:1rem; border:2px solid var(--line); border-radius:11px; font-family:inherit; background:#fff; color:var(--ink); }
+  input:focus, select:focus, textarea:focus{ outline:none; border-color:var(--gold); }
+  textarea{ resize:vertical; min-height:70px; }
+  .grid{ display:grid; grid-template-columns:1fr 1fr; gap:.1rem .9rem; }
+  .grid-3{ display:grid; grid-template-columns:2fr 1fr 1fr; gap:.1rem .9rem; }
+  @media(max-width:560px){ .grid, .grid-3{ grid-template-columns:1fr; } }
+  .chips{ display:flex; flex-wrap:wrap; gap:.5rem; margin:.3rem 0 .2rem; }
+  .chip{ display:inline-flex; align-items:center; gap:.4rem; border:2px solid var(--line); border-radius:999px;
+    padding:.45rem .85rem; font-size:.9rem; cursor:pointer; user-select:none; background:#fff; }
+  .chip input{ accent-color:var(--red); margin:0; }
+  .chip.on{ border-color:var(--red); background:#fbeef0; color:var(--red-dark); font-weight:600; }
+  .check{ display:flex; align-items:flex-start; gap:.6rem; margin:.6rem 0; font-size:.95rem; color:var(--ink); cursor:pointer; }
+  .check input{ width:1.15rem; height:1.15rem; margin-top:.1rem; accent-color:var(--red); flex:none; }
+  .yesno{ display:inline-flex; gap:.4rem; }
+  .yesno label{ margin:0; }
+  .repeat{ border:1px solid var(--line); border-radius:12px; padding:.6rem .8rem 1rem; margin:.6rem 0; background:#fcfaf6; }
+  .repeat h4{ margin:.2rem 0 .3rem; font-size:.9rem; color:var(--muted); }
+  .addbtn{ background:#efe7d9; color:var(--ink); border:none; border-radius:10px; padding:.55rem .9rem; font-weight:600; cursor:pointer; font-family:inherit; font-size:.9rem; margin-top:.3rem; }
+  .addbtn:hover{ background:#e6dcc9; }
+  .file-row{ display:flex; align-items:center; gap:.7rem; flex-wrap:wrap; }
+  .btn{ display:block; width:100%; border:none; border-radius:14px; padding:1rem; font-size:1.15rem; font-weight:700; cursor:pointer; margin-top:1.6rem; font-family:inherit; }
+  .btn.primary{ background:var(--red); color:#fff; }
+  .btn.primary:hover{ background:var(--red-dark); }
+  .btn:disabled{ opacity:.5; cursor:not-allowed; }
+  .panel{ border-radius:12px; padding:.85rem 1rem; font-size:.95rem; line-height:1.45; margin-top:1rem; display:none; }
+  .panel.show{ display:block; }
+  .panel.err{ background:var(--err-bg); color:var(--err); }
+  .panel.info{ background:var(--ok-bg); color:#14532d; }
+  .note{ font-size:.78rem; color:var(--muted); margin-top:.4rem; }
+  .success{ text-align:center; padding:1.5rem 0; }
+  .success .big{ font-size:3rem; }
+  .success h1{ margin:.4rem 0; }
+  [hidden]{ display:none !important; }
+  .foot{ text-align:center; color:rgba(255,255,255,.8); font-size:.8rem; margin-top:1.4rem; }
+</style>
+</head>
+<body>
+  <div class="card" id="card">
+    <div class="brand"><img class="logo" src="/brand.svg" alt="Phở Hà Nội" onerror="this.style.display='none'" /></div>
+
+    <!-- FORM -->
+    <div id="formWrap">
+      <h1>Join the Phở Hà Nội team</h1>
+      <p class="lead">We’re always looking for great people. Tell us about yourself and we’ll be in touch. Fields marked <span style="color:var(--red)">*</span> are required.</p>
+
+      <div id="err" class="panel err"></div>
+
+      <h2><span class="n">1</span>Which restaurant?</h2>
+      <label>Location you’re applying to <span class="req">*</span></label>
+      <select id="location"><option value="">Loading locations…</option></select>
+
+      <h2><span class="n">2</span>About you</h2>
+      <div class="grid">
+        <div><label>First name <span class="req">*</span></label><input type="text" id="first_name" autocomplete="given-name" /></div>
+        <div><label>Last name <span class="req">*</span></label><input type="text" id="last_name" autocomplete="family-name" /></div>
+        <div><label>Email <span class="req">*</span></label><input type="email" id="email" autocomplete="email" /></div>
+        <div><label>Phone <span class="req">*</span></label><input type="tel" id="phone" autocomplete="tel" /></div>
+      </div>
+      <label>Street address</label><input type="text" id="address" autocomplete="street-address" />
+      <div class="grid-3">
+        <div><label>City</label><input type="text" id="city" autocomplete="address-level2" /></div>
+        <div><label>State</label><input type="text" id="state" autocomplete="address-level1" /></div>
+        <div><label>ZIP</label><input type="text" id="zip" autocomplete="postal-code" /></div>
+      </div>
+
+      <h2><span class="n">3</span>Position &amp; availability</h2>
+      <label>Position(s) you’re applying for <span class="req">*</span></label>
+      <div class="chips" id="positions"></div>
+      <div class="grid">
+        <div><label>Employment type</label><select id="employment_type"><option value="">— Select —</option></select></div>
+        <div><label>Desired pay (optional)</label><input type="text" id="desired_pay" placeholder="e.g. $18/hr" /></div>
+        <div><label>Earliest start date</label><input type="date" id="available_start" /></div>
+        <div><label>Hours per week you want</label><input type="text" id="hours_per_week" placeholder="e.g. 20–30" /></div>
+      </div>
+      <label>Days you can work</label>
+      <div class="chips" id="days"></div>
+      <label>Shifts you can work</label>
+      <div class="chips" id="shifts"></div>
+      <label>Anything about your availability? (optional)</label>
+      <textarea id="avail_note" placeholder="e.g. Not available Sunday mornings; can close on weekends."></textarea>
+
+      <h2><span class="n">4</span>Work eligibility</h2>
+      <div id="elig"></div>
+
+      <h2><span class="n">5</span>Experience</h2>
+      <div class="grid">
+        <div><label>Years of restaurant experience</label><input type="text" id="years_experience" placeholder="e.g. 2" /></div>
+        <div><label>Highest education / school</label><input type="text" id="education" placeholder="e.g. High school diploma" /></div>
+      </div>
+      <label>Work history (most recent first)</label>
+      <p class="sub">Add up to 3 past jobs. This helps us understand your background.</p>
+      <div id="employers"></div>
+      <button type="button" class="addbtn" id="addEmployer">+ Add another job</button>
+      <label>Certifications (optional)</label><input type="text" id="certifications" placeholder="e.g. Food Handler Card, ServSafe, TABC" />
+      <div class="grid">
+        <div><label>Languages you speak</label><input type="text" id="languages" placeholder="e.g. English, Vietnamese, Spanish" /></div>
+        <div><label>Skills (optional)</label><input type="text" id="skills" placeholder="e.g. POS, bartending, barista" /></div>
+      </div>
+
+      <h2><span class="n">6</span>References</h2>
+      <p class="sub">Add up to 3 people we may contact (optional but recommended).</p>
+      <div id="refs"></div>
+      <button type="button" class="addbtn" id="addRef">+ Add another reference</button>
+
+      <h2><span class="n">7</span>How did you hear about us?</h2>
+      <div class="grid">
+        <div><label>Source</label><select id="referral_source"><option value="">— Select —</option></select></div>
+        <div><label>Referred by (name, optional)</label><input type="text" id="referred_by" /></div>
+      </div>
+
+      <h2><span class="n">8</span>Anything else?</h2>
+      <label>Tell us why you’d like to work with us (optional)</label>
+      <textarea id="cover_note" placeholder="A few sentences about yourself and why you want to join."></textarea>
+
+      <h2><span class="n">9</span>Résumé (optional)</h2>
+      <div class="file-row">
+        <input type="file" id="resume" accept=".pdf,.doc,.docx,.rtf,.txt,.png,.jpg,.jpeg,.webp,.heic" />
+      </div>
+      <p class="note" id="resumeNote">PDF, Word, or an image. Max 15&nbsp;MB.</p>
+
+      <h2><span class="n">10</span>Review &amp; submit</h2>
+      <label class="check"><input type="checkbox" id="bg_check_consent" /><span>I consent to a background check as part of the hiring process, if required for the position.</span></label>
+      <label class="check"><input type="checkbox" id="certify_true" /><span><strong>I certify that the information I’ve provided is true and complete to the best of my knowledge. <span class="req">*</span></strong></span></label>
+      <label>Type your full name to sign <span class="req">*</span></label>
+      <input type="text" id="signature_name" placeholder="Your full legal name" autocomplete="name" />
+
+      <button class="btn primary" id="submit">Submit application</button>
+      <p class="note" style="text-align:center">Phở Hà Nội is an equal-opportunity employer. We never ask for your Social Security number on this form.</p>
+    </div>
+
+    <!-- SUCCESS -->
+    <div id="done" class="success" hidden>
+      <div class="big">✅</div>
+      <h1>Application received!</h1>
+      <p class="lead" id="doneMsg">Thanks for applying to Phở Hà Nội. Our hiring team will review your application and reach out if there’s a fit.</p>
+      <button class="btn primary" id="again" style="max-width:300px;margin-left:auto;margin-right:auto">Submit another application</button>
+    </div>
+  </div>
+  <div class="foot">© <span id="yr"></span> Phở Hà Nội</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+document.getElementById('yr').textContent = new Date().getFullYear();
+let META = null;
+
+async function api(path, opts) {
+  const r = await fetch('/api/apply' + path, opts);
+  let d = {}; try { d = await r.json(); } catch {}
+  if (!r.ok) throw new Error(d.error || ('Error ' + r.status));
+  return d;
+}
+function showErr(msg) { const e = $('err'); e.textContent = msg; e.classList.add('show'); e.scrollIntoView({ behavior:'smooth', block:'center' }); }
+function clearErr() { $('err').classList.remove('show'); }
+
+function chip(container, value, name) {
+  const id = name + '_' + value.replace(/[^a-z0-9]/gi,'');
+  const l = document.createElement('label'); l.className = 'chip';
+  l.innerHTML = `<input type="checkbox" value="${value}"><span>${value}</span>`;
+  const cb = l.querySelector('input');
+  cb.onchange = () => l.classList.toggle('on', cb.checked);
+  container.appendChild(l);
+}
+const checkedVals = (container) => [...container.querySelectorAll('input:checked')].map(i => i.value);
+
+function employerRow(i) {
+  const d = document.createElement('div'); d.className = 'repeat emp';
+  d.innerHTML = `<h4>Job ${i}</h4>
+    <div class="grid"><div><label>Employer</label><input type="text" class="emp-employer"></div>
+    <div><label>Your title</label><input type="text" class="emp-title"></div>
+    <div><label>From (mm/yyyy)</label><input type="text" class="emp-from" placeholder="03/2023"></div>
+    <div><label>To (mm/yyyy)</label><input type="text" class="emp-to" placeholder="present"></div>
+    <div><label>Supervisor phone</label><input type="tel" class="emp-phone"></div>
+    <div><label>Reason for leaving</label><input type="text" class="emp-reason"></div></div>`;
+  return d;
+}
+function refRow(i) {
+  const d = document.createElement('div'); d.className = 'repeat ref';
+  d.innerHTML = `<h4>Reference ${i}</h4>
+    <div class="grid-3"><div><label>Name</label><input type="text" class="ref-name"></div>
+    <div><label>Relationship</label><input type="text" class="ref-rel"></div>
+    <div><label>Phone</label><input type="tel" class="ref-phone"></div></div>`;
+  return d;
+}
+function yesno(name, text) {
+  return `<label style="margin-top:.8rem">${text}</label>
+    <div class="yesno">
+      <label class="chip"><input type="radio" name="${name}" value="1"><span>Yes</span></label>
+      <label class="chip"><input type="radio" name="${name}" value="0"><span>No</span></label>
+    </div>`;
+}
+function radioVal(name) { const el = document.querySelector(`input[name="${name}"]:checked`); return el ? el.value : null; }
+
+async function boot() {
+  try {
+    const [meta, locs] = await Promise.all([api('/meta'), api('/locations')]);
+    META = meta;
+    const sel = $('location');
+    sel.innerHTML = '<option value="">— Choose a restaurant —</option>' +
+      locs.locations.map(l => `<option value="${l.id}">${l.name}${l.city ? ' — ' + l.city : ''}</option>`).join('');
+    // preselect ?loc=<id> if present
+    const pre = new URLSearchParams(location.search).get('loc');
+    if (pre && sel.querySelector(`option[value="${pre}"]`)) sel.value = pre;
+
+    meta.positions.forEach(p => chip($('positions'), p, 'pos'));
+    meta.days.forEach(d => chip($('days'), d, 'day'));
+    meta.shifts.forEach(sh => chip($('shifts'), sh, 'shift'));
+    $('employment_type').innerHTML = '<option value="">— Select —</option>' + meta.employment_types.map(e => `<option value="${e.key}">${e.label}</option>`).join('');
+    $('referral_source').innerHTML = '<option value="">— Select —</option>' + meta.referral_sources.map(r => `<option value="${r}">${r}</option>`).join('');
+    $('elig').innerHTML = yesno('work_authorized', 'Are you legally authorized to work in the United States?')
+      + yesno('over_18', 'Are you 18 years of age or older?')
+      + yesno('has_transport', 'Do you have reliable transportation to work?');
+    // wire the radio chips to toggle styling
+    document.querySelectorAll('#elig input[type=radio]').forEach(r => r.onchange = () => {
+      document.querySelectorAll(`#elig input[name="${r.name}"]`).forEach(o => o.closest('.chip').classList.toggle('on', o.checked));
+    });
+    $('resumeNote').textContent = 'PDF, Word, or an image. Max ' + Math.round(meta.resume_max / 1048576) + ' MB.';
+
+    $('employers').appendChild(employerRow(1));
+    $('refs').appendChild(refRow(1));
+  } catch (e) {
+    showErr('Could not load the form — please refresh. (' + e.message + ')');
+  }
+}
+
+let empCount = 1, refCount = 1;
+$('addEmployer').onclick = () => { if (empCount >= 3) return; empCount++; $('employers').appendChild(employerRow(empCount)); if (empCount >= 3) $('addEmployer').style.display = 'none'; };
+$('addRef').onclick = () => { if (refCount >= 3) return; refCount++; $('refs').appendChild(refRow(refCount)); if (refCount >= 3) $('addRef').style.display = 'none'; };
+
+function collectEmployers() {
+  return [...document.querySelectorAll('#employers .emp')].map(d => ({
+    employer: d.querySelector('.emp-employer').value.trim(),
+    title: d.querySelector('.emp-title').value.trim(),
+    from: d.querySelector('.emp-from').value.trim(),
+    to: d.querySelector('.emp-to').value.trim(),
+    phone: d.querySelector('.emp-phone').value.trim(),
+    reason: d.querySelector('.emp-reason').value.trim(),
+  })).filter(e => e.employer);
+}
+function collectRefs() {
+  return [...document.querySelectorAll('#refs .ref')].map(d => ({
+    name: d.querySelector('.ref-name').value.trim(),
+    relationship: d.querySelector('.ref-rel').value.trim(),
+    phone: d.querySelector('.ref-phone').value.trim(),
+  })).filter(r => r.name);
+}
+
+$('submit').onclick = async () => {
+  clearErr();
+  const payload = {
+    location_id: $('location').value,
+    first_name: $('first_name').value, last_name: $('last_name').value,
+    email: $('email').value, phone: $('phone').value,
+    address: $('address').value, city: $('city').value, state: $('state').value, zip: $('zip').value,
+    positions: checkedVals($('positions')),
+    employment_type: $('employment_type').value,
+    desired_pay: $('desired_pay').value,
+    available_start: $('available_start').value,
+    availability: { days: checkedVals($('days')), shifts: checkedVals($('shifts')), hours_per_week: $('hours_per_week').value, note: $('avail_note').value },
+    work_authorized: radioVal('work_authorized'), over_18: radioVal('over_18'), has_transport: radioVal('has_transport'),
+    years_experience: $('years_experience').value, education: $('education').value,
+    work_history: collectEmployers(),
+    certifications: $('certifications').value, languages: $('languages').value, skills: $('skills').value,
+    refs: collectRefs(),
+    referral_source: $('referral_source').value, referred_by: $('referred_by').value,
+    cover_note: $('cover_note').value,
+    bg_check_consent: $('bg_check_consent').checked,
+    certify_true: $('certify_true').checked,
+    signature_name: $('signature_name').value,
+  };
+  // Client-side required checks (mirror the server, friendlier messages).
+  if (!payload.location_id) return showErr('Please choose which restaurant you’re applying to.');
+  if (!payload.first_name.trim() || !payload.last_name.trim()) return showErr('Please enter your first and last name.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email.trim())) return showErr('Please enter a valid email address.');
+  if (!payload.phone.trim()) return showErr('Please enter a phone number.');
+  if (!payload.positions.length) return showErr('Please select at least one position.');
+  if (!payload.certify_true) return showErr('Please certify that your information is true (last section).');
+  if (!payload.signature_name.trim()) return showErr('Please type your full name to sign.');
+
+  const btn = $('submit'); btn.disabled = true; btn.textContent = 'Submitting…';
+  try {
+    const res = await api('/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    // Optional résumé upload (best-effort; the application is already saved).
+    const file = $('resume').files[0];
+    let resumeMsg = '';
+    if (file && res.upload_token) {
+      try {
+        const buf = await file.arrayBuffer();
+        await fetch('/api/apply/' + res.id + '/resume?filename=' + encodeURIComponent(file.name), {
+          method: 'POST',
+          headers: { 'Content-Type': file.type || 'application/octet-stream', 'x-apply-token': res.upload_token },
+          body: buf,
+        }).then(async r => { if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || 'upload failed'); } });
+      } catch (e) { resumeMsg = ' (We couldn’t attach your résumé — you can email it to us separately.)'; }
+    }
+    $('formWrap').hidden = true; $('done').hidden = false;
+    if (resumeMsg) $('doneMsg').textContent += resumeMsg;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch (e) {
+    showErr(e.message);
+    btn.disabled = false; btn.textContent = 'Submit application';
+  }
+};
+
+$('again').onclick = () => location.reload();
+boot();
+</script>
+</body>
+</html>

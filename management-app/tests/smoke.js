@@ -2881,6 +2881,72 @@ const check = (name, ok, detail = '') => {
       check('local store managers are still the base recipients', Array.isArray(locMgrs));
       sdb.prepare(`DELETE FROM users WHERE id IN (?,?,?)`).run(hrId, dungId, otherAdminId);
     }
+
+    // ── Job applications (public intake + reviewer side) ───────────────────────
+    {
+      // Public meta + locations (no auth).
+      const meta = await j(await fetch(base + '/api/apply/meta'));
+      check('apply meta lists positions', Array.isArray(meta.positions) && meta.positions.length > 0);
+      const locsR = await j(await fetch(base + '/api/apply/locations'));
+      check('apply locations are public', Array.isArray(locsR.locations) && locsR.locations.length > 0);
+
+      // Submit a full application (no auth).
+      const sub = await fetch(base + '/api/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ location_id: loc1, first_name: 'Smoke', last_name: 'Candidate', email: 'smoke.cand@example.com',
+          phone: '4085550123', positions: ['Server', 'Busser'], employment_type: 'part_time',
+          availability: { days: ['Fri', 'Sat'], shifts: ['Evening'] }, work_authorized: '1', over_18: '1',
+          refs: [{ name: 'Ref One', relationship: 'Manager', phone: '4085559999' }], certify_true: true, signature_name: 'Smoke Candidate' }) });
+      const subJ = await j(sub);
+      check('apply submit succeeds', sub.status === 200 && subJ.id > 0, 'status=' + sub.status);
+      const appId = subJ.id, upTok = subJ.upload_token;
+
+      // Validation: missing certify is rejected.
+      const bad = await fetch(base + '/api/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ location_id: loc1, first_name: 'No', last_name: 'Cert', email: 'n@e.com', phone: '1', positions: ['Server'] }) });
+      check('apply rejects without certify_true (400)', bad.status === 400, 'status=' + bad.status);
+
+      // Résumé upload (token-guarded); a second upload is rejected.
+      const up = await fetch(base + `/api/apply/${appId}/resume?filename=resume.pdf`, { method: 'POST',
+        headers: { 'Content-Type': 'application/pdf', 'x-apply-token': upTok }, body: Buffer.from('%PDF-1.4 smoke resume') });
+      check('résumé upload with token succeeds', up.status === 200, 'status=' + up.status);
+      const up2 = await fetch(base + `/api/apply/${appId}/resume?filename=x.pdf`, { method: 'POST',
+        headers: { 'Content-Type': 'application/pdf', 'x-apply-token': upTok }, body: Buffer.from('again') });
+      check('résumé re-upload is rejected (token consumed)', up2.status === 403 || up2.status === 409, 'status=' + up2.status);
+
+      // Reviewer side (owner token).
+      const listJ = await j(await fetch(base + '/api/apply/applications', { headers: H(token) }));
+      const mine = (listJ.applications || []).find(a => a.id === appId);
+      check('reviewer list includes the new application', !!mine);
+      check('list parses positions + flags résumé', mine && Array.isArray(mine.positions) && mine.has_resume === true);
+      check('status counts are returned', listJ.counts && typeof listJ.counts === 'object');
+
+      const detJ = await j(await fetch(base + `/api/apply/applications/${appId}`, { headers: H(token) }));
+      check('detail parses availability + refs', detJ.application && detJ.application.availability && detJ.application.refs.length === 1);
+
+      const patch = await fetch(base + `/api/apply/applications/${appId}`, { method: 'PATCH', headers: H(token),
+        body: JSON.stringify({ status: 'interview', rating: 4, bg_check_status: 'requested' }) });
+      check('reviewer can update status/rating/bg (PATCH)', patch.status === 200, 'status=' + patch.status);
+      const badStatus = await fetch(base + `/api/apply/applications/${appId}`, { method: 'PATCH', headers: H(token), body: JSON.stringify({ status: 'bogus' }) });
+      check('PATCH rejects an unknown status (400)', badStatus.status === 400);
+
+      const noteR = await j(await fetch(base + `/api/apply/applications/${appId}/notes`, { method: 'POST', headers: H(token), body: JSON.stringify({ note: 'Looks promising.' }) }));
+      check('reviewer can add a note', noteR.success && noteR.note && noteR.note.id > 0);
+
+      const resDl = await fetch(base + `/api/apply/applications/${appId}/resume`, { headers: H(token) });
+      check('reviewer can download the résumé', resDl.status === 200);
+
+      // Public list/detail require auth (no token → 401).
+      const noAuth = await fetch(base + '/api/apply/applications');
+      check('reviewer list requires auth (401)', noAuth.status === 401, 'status=' + noAuth.status);
+
+      // Recipients: everyone in HR is pinged on a new application (named-admin set covered elsewhere).
+      const apply = require('../routes/apply');
+      const sdb2 = require('../db/database');
+      const hrId2 = Number(sdb2.prepare(`INSERT INTO users (name, email, password_hash, role, location_id, is_active) VALUES (?,?,?,?,?,1)`).run('ZZ Apply HR', 'zz_applyhr@phnsmoke.com', 'x', 'hr', null).lastInsertRowid);
+      const rec = apply.applicationRecipients(loc1);
+      check('application recipients include HR', rec.includes(hrId2), JSON.stringify(rec));
+      sdb2.prepare(`DELETE FROM users WHERE id=?`).run(hrId2);
+    }
   } catch (e) {
     fail++; console.log('  FAIL  exception: ' + e.message);
   } finally {

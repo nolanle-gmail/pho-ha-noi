@@ -286,6 +286,7 @@ const SECTIONS = [
   ['toastorders', '🧾', 'Orders', 'manage'],
   ['serviceflow', '⏱️', 'Service Flow', 'manage'],
   ['documents', '📝', 'Documents', 'manage'],
+  ['applicants', '🗂️', 'Applicants', 'manage'],
   // 🔒 Advanced-Admin-only ("secret") sections — gated by the exec cap, so only the
   // Owner and Advanced Admins see them. Integrations moved here from 'org' (2026-11-24).
   ['financials', '💰', 'Financials', 'exec'],
@@ -457,7 +458,8 @@ function showSection(section) {
   // My Hours opens fresh each visit: start at today and let the view auto-pick (Daily, widening
   // to Weekly / Bi-weekly only if older days still need the staffer's sign-off).
   if (section === 'myhours') { S._hoursAuto = true; S.hoursAnchor = null; S.hoursKind = 'daily'; renderMyHoursMgmt(); return; }
-  if (section === 'documents') { S.docView = 'list'; S.docDetailId = null; renderDocsAuthor(); return; }
+  if (section === 'documents') { S.docView = 'list'; S.docDetailId = null; invalidateDocCache(); renderDocsAuthor(); return; }
+  if (section === 'applicants') { S.appView = 'list'; S.appDetailId = null; invalidateAppCache(); renderApplicants(); return; }
   if (section === 'mydocs') { renderMyDocs(); return; }
   const fn = { overview: renderOverview, myschedule: renderMySchedule, mytasks: renderMyTasks, mytables: renderMyTables, alerts: renderMyAlerts, myhours: renderMyHoursMgmt, scan: renderStaffScan, deliveries: renderDeliveries, distribution: renderDistribution, integrations: renderIntegrations, financials: renderFinancials, salesanalytics: renderToastAnalytics, toastorders: renderToastOrders, serviceflow: renderServiceFlow }[section];
   (fn || (() => renderPlaceholder(meta ? meta[2] : 'Section', '📄', '')))();
@@ -5981,12 +5983,19 @@ async function renderDocsAuthor() {
   return renderDocList();
 }
 
+function invalidateDocCache() { S._docCache = null; }
 async function renderDocList() {
+  // Fetch the full list ONCE and cache it; the Draft/Sent/Archived pills filter
+  // client-side so toggling them is instant (no per-click round-trip/freeze).
+  if (!Array.isArray(S._docCache)) {
+    try { const d = await api('/hrdocs/documents'); S._docCache = d.documents || []; }
+    catch (e) { $('view').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  }
   const filt = S.docFilter || '';
-  let d; try { d = await api('/hrdocs/documents' + (filt ? `?status=${filt}` : '')); } catch (e) { $('view').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const docs = filt ? S._docCache.filter(x => x.status === filt) : S._docCache;
   const pill = (k, l) => `<button class="btn sm ${filt === k ? '' : 'ghost'}" data-df="${k}">${l}</button>`;
   const canTmpl = ORG_ADMIN.includes(S.user.role);
-  const rows = (d.documents || []).map(x => {
+  const rows = docs.map(x => {
     const c = x.counts || {};
     const prog = x.status === 'draft' ? '<span class="badge gray">Draft</span>' : x.status === 'archived' ? '<span class="badge gray">Archived</span>'
       : `${c.signed || 0}/${c.assigned || 0} signed${c.declined ? ` · <span style="color:var(--danger,#b91c1c)">${c.declined} declined</span>` : ''}`;
@@ -6034,7 +6043,7 @@ async function openTemplateChooser() {
 async function startNewDoc(templateId) {
   try {
     const r = await api('/hrdocs/documents', { method: 'POST', body: JSON.stringify({ template_id: templateId, title: templateId ? undefined : 'Untitled document' }) });
-    S.docView = 'edit'; S.docEditId = r.id; S.docEditKind = 'document'; renderDocsAuthor();
+    invalidateDocCache(); S.docView = 'edit'; S.docEditId = r.id; S.docEditKind = 'document'; renderDocsAuthor();
   } catch (e) { toast(e.message, true); }
 }
 
@@ -6095,7 +6104,7 @@ async function renderDocEditor() {
   $('deBack').onclick = () => { S.docView = isTemplate ? 'tmpl' : 'list'; S.docEditLang = null; if (isTemplate) renderTemplatesManager(); else renderDocsAuthor(); };
   if (!sent) {
     $('view').querySelectorAll('[data-dlang]').forEach(b => b.onclick = () => { stashLang(); S.docEditLang = b.dataset.dlang; renderDocEditorLangTabs(); loadLangFields(); });
-    const saveBody = async (then) => { grab(); stashLang(); try { await api(`/hrdocs/${isTemplate ? 'templates' : 'documents'}/${S.docEditId}`, { method: 'PUT', body: JSON.stringify(S._docDraft) }); if (then) then(); } catch (e) { toast(e.message, true); } };
+    const saveBody = async (then) => { grab(); stashLang(); try { await api(`/hrdocs/${isTemplate ? 'templates' : 'documents'}/${S.docEditId}`, { method: 'PUT', body: JSON.stringify(S._docDraft) }); invalidateDocCache(); if (then) then(); } catch (e) { toast(e.message, true); } };
     if ($('deSaveDraft')) $('deSaveDraft').onclick = () => saveBody(() => { toast('Draft saved'); S.docView = 'list'; renderDocsAuthor(); });
     if ($('deSaveTmpl')) $('deSaveTmpl').onclick = () => saveBody(() => { toast('Template saved'); S.docView = 'tmpl'; renderTemplatesManager(); });
     if ($('deAssign')) $('deAssign').onclick = () => saveBody(() => { S.docView = 'detail'; S.docDetailId = S.docEditId; openAssignPicker(S.docEditId, true); });
@@ -6153,7 +6162,7 @@ async function renderDocDetail(id) {
   if ($('ddEdit')) $('ddEdit').onclick = () => { S.docView = 'edit'; S.docEditId = id; S.docEditKind = 'document'; S.docEditLang = null; renderDocsAuthor(); };
   $('ddAssign').onclick = () => openAssignPicker(id, false);
   if ($('ddRemind')) $('ddRemind').onclick = async () => { try { const r = await api(`/hrdocs/documents/${id}/remind`, { method: 'POST' }); toast(`Reminded ${r.reminded}`); } catch (e) { toast(e.message, true); } };
-  if ($('ddArchive')) $('ddArchive').onclick = async () => { if (!confirm('Archive this document? Staff will no longer see it.')) return; try { await api(`/hrdocs/documents/${id}/archive`, { method: 'POST' }); toast('Archived'); S.docView = 'list'; renderDocsAuthor(); } catch (e) { toast(e.message, true); } };
+  if ($('ddArchive')) $('ddArchive').onclick = async () => { if (!confirm('Archive this document? Staff will no longer see it.')) return; try { await api(`/hrdocs/documents/${id}/archive`, { method: 'POST' }); toast('Archived'); invalidateDocCache(); S.docView = 'list'; renderDocsAuthor(); } catch (e) { toast(e.message, true); } };
   if ($('ddDelete')) $('ddDelete').onclick = async () => {
     const signed = c.signed || 0;
     const msg = signed > 0
@@ -6162,7 +6171,7 @@ async function renderDocDetail(id) {
         ? `Delete this draft permanently? This cannot be undone.`
         : `Delete “${doc.title}” permanently? This removes the document and its assignment tracking. This cannot be undone.`);
     if (!confirm(msg)) return;
-    try { await api(`/hrdocs/documents/${id}`, { method: 'DELETE' }); toast('Deleted'); S.docView = 'list'; S.docDetailId = null; renderDocsAuthor(); } catch (e) { toast(e.message, true); }
+    try { await api(`/hrdocs/documents/${id}`, { method: 'DELETE' }); toast('Deleted'); invalidateDocCache(); S.docView = 'list'; S.docDetailId = null; renderDocsAuthor(); } catch (e) { toast(e.message, true); }
   };
   $('view').querySelectorAll('[data-apdf]').forEach(b => b.onclick = async () => {
     try { const res = await fetch(`/api/hrdocs/documents/${id}/assignment/${b.dataset.apdf}/pdf`, { headers: { Authorization: 'Bearer ' + S.token } }); if (!res.ok) throw new Error('No signed copy.'); const url = URL.createObjectURL(await res.blob()); window.open(url, '_blank'); setTimeout(() => URL.revokeObjectURL(url), 60000); } catch (e) { toast(e.message, true); }
@@ -6170,8 +6179,174 @@ async function renderDocDetail(id) {
   $('view').querySelectorAll('[data-witness]').forEach(b => b.onclick = async () => {
     const note = prompt('Record a note for this staffer (e.g. "Presented in person on 12/4; employee declined to sign").'); if (note === null) return;
     const mark = confirm('Also mark this as declined/refused?');
-    try { await api(`/hrdocs/documents/${id}/assignment/${b.dataset.witness}/witness`, { method: 'POST', body: JSON.stringify({ note, mark_declined: mark }) }); toast('Noted'); renderDocDetail(id); } catch (e) { toast(e.message, true); }
+    try { await api(`/hrdocs/documents/${id}/assignment/${b.dataset.witness}/witness`, { method: 'POST', body: JSON.stringify({ note, mark_declined: mark }) }); toast('Noted'); invalidateDocCache(); renderDocDetail(id); } catch (e) { toast(e.message, true); }
   });
+}
+
+// ── Applicants (public job applications) ─────────────────────────────────────────
+const APP_STATUS_LBL = { new: 'New', reviewing: 'Reviewing', interview: 'Interview', offer: 'Offer', hired: 'Hired', rejected: 'Rejected', archived: 'Archived' };
+const APP_STATUS_ORDER = ['new', 'reviewing', 'interview', 'offer', 'hired', 'rejected', 'archived'];
+const APP_STATUS_BADGE = {
+  new: '<span class="badge ok">New</span>',
+  reviewing: '<span class="badge" style="background:#e0e7ff;color:#3730a3">Reviewing</span>',
+  interview: '<span class="badge" style="background:#dbeafe;color:#1e40af">Interview</span>',
+  offer: '<span class="badge" style="background:#fef3c7;color:#92400e">Offer</span>',
+  hired: '<span class="badge" style="background:#dcfce7;color:#14532d">Hired</span>',
+  rejected: '<span class="badge gray">Rejected</span>',
+  archived: '<span class="badge gray">Archived</span>',
+};
+const BG_STATUS_LBL = { not_started: 'Not started', requested: 'Requested', in_progress: 'In progress', clear: 'Clear', flagged: 'Flagged' };
+function invalidateAppCache() { S._appCache = null; }
+
+// Narrow the visible applicant rows by the search box without a full re-render
+// (keeps the input focused while typing). Status pills still re-render.
+function applyAppSearch() {
+  const q = (S.appSearch || '').trim().toLowerCase();
+  $('view').querySelectorAll('tbody tr[data-search]').forEach(tr => {
+    tr.style.display = (!q || tr.dataset.search.includes(q)) ? '' : 'none';
+  });
+}
+
+async function renderApplicants() {
+  if (S.appView === 'detail' && S.appDetailId) return renderAppDetail(S.appDetailId);
+  // Fetch the in-scope list ONCE, cache it, and filter the status pills + search
+  // client-side so toggling is instant (same approach as Documents).
+  if (!Array.isArray(S._appCache)) {
+    try { const d = await api('/apply/applications'); S._appCache = d.applications || []; }
+    catch (e) { $('view').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  }
+  const all = S._appCache;
+  const filt = S.appFilter || '';
+  const list = filt ? all.filter(a => a.status === filt) : all;
+  const counts = {}; for (const a of all) counts[a.status] = (counts[a.status] || 0) + 1;
+  const pill = (k, l) => `<button class="btn sm ${filt === k ? '' : 'ghost'}" data-af="${k}">${l}${k ? (counts[k] ? ` (${counts[k]})` : '') : ` (${all.length})`}</button>`;
+  const rows = list.map(a => {
+    const search = `${(a.full_name || '')} ${(a.email || '')} ${(a.phone || '')}`.toLowerCase();
+    return `<tr data-open="${a.id}" data-search="${esc(search)}" style="cursor:pointer">
+      <td><strong>${esc(a.full_name || '—')}</strong>${a.rating ? ` <span title="rating ${a.rating}/5" style="color:#cfa941">${'★'.repeat(a.rating)}</span>` : ''}${a.has_resume ? ' <span title="résumé attached" style="color:var(--muted)">📎</span>' : ''}<div class="sub" style="color:var(--muted);font-size:.72rem">${esc((a.positions || []).join(', ') || '—')}${a.location ? ` · ${esc(a.location)}` : ''}</div></td>
+      <td>${APP_STATUS_BADGE[a.status] || esc(a.status)}</td>
+      <td class="num" style="white-space:nowrap">${docDate(a.created_at)}</td></tr>`;
+  }).join('');
+  $('view').innerHTML = `
+    <div class="overview-hero"><h2>Applicants</h2><p>Job applications submitted through your public <strong>/apply</strong> page. Review candidates, track their status, and prepare for interviews &amp; background checks.</p></div>
+    <div class="row-between" style="margin:.2rem 0 .7rem;flex-wrap:wrap;gap:.5rem">
+      <div style="display:flex;gap:.35rem;flex-wrap:wrap">${pill('', 'All')}${APP_STATUS_ORDER.map(k => pill(k, APP_STATUS_LBL[k])).join('')}</div>
+      <input id="appSearch" placeholder="🔎 Search name / email / phone" value="${esc(S.appSearch || '')}" style="padding:.45rem .7rem;border:1px solid var(--line,#e5e7eb);border-radius:9px;min-width:210px;font-family:inherit">
+    </div>
+    <div class="section"><div class="table-wrap"><table><thead><tr><th>Applicant</th><th>Status</th><th class="num">Applied</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="3" class="empty">No applications${filt ? ' with this status' : ' yet'}. Share your <strong>/apply</strong> link (post it at each store or on job boards) to start collecting them.</td></tr>`}</tbody></table></div></div>`;
+  $('view').querySelectorAll('[data-af]').forEach(b => b.onclick = () => { S.appFilter = b.dataset.af; renderApplicants(); });
+  $('view').querySelectorAll('[data-open]').forEach(r => r.onclick = () => { S.appView = 'detail'; S.appDetailId = +r.dataset.open; renderApplicants(); });
+  const srch = $('appSearch'); if (srch) srch.oninput = () => { S.appSearch = srch.value; applyAppSearch(); };
+  applyAppSearch();
+}
+
+async function renderAppDetail(id) {
+  let d; try { d = await api(`/apply/applications/${id}`); } catch (e) { $('view').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const a = d.application;
+  const canDelete = ORG_ADMIN.includes(S.user.role);
+  const yn = (v) => v === 1 ? 'Yes' : v === 0 ? 'No' : '—';
+  const fld = (label, val) => `<div style="margin:.15rem 0"><span style="color:var(--muted);font-size:.74rem">${label}</span><div>${val || '—'}</div></div>`;
+  const av = a.availability || {};
+  const histRows = (a.work_history || []).map(w => `<tr><td><strong>${esc(w.employer)}</strong>${w.title ? `<div class="sub" style="color:var(--muted);font-size:.72rem">${esc(w.title)}</div>` : ''}</td><td>${esc([w.from, w.to].filter(Boolean).join(' – ')) || '—'}</td><td>${esc(w.phone) || '—'}</td><td>${esc(w.reason) || '—'}</td></tr>`).join('');
+  const refRows = (a.refs || []).map(r => `<tr><td><strong>${esc(r.name)}</strong></td><td>${esc(r.relationship) || '—'}</td><td>${esc(r.phone) || '—'}</td></tr>`).join('');
+  const notesHtml = (d.notes || []).map(n => `<div style="border-left:3px solid var(--line,#e5e7eb);padding:.2rem 0 .2rem .6rem;margin:.4rem 0"><div style="white-space:pre-wrap">${esc(n.note)}</div><div class="sub" style="color:var(--muted);font-size:.7rem">${esc(n.author || 'Someone')} · ${docDate(n.created_at)}</div></div>`).join('') || '<div class="sub" style="color:var(--muted)">No notes yet.</div>';
+  const opt = (map, cur) => Object.entries(map).map(([k, l]) => `<option value="${k}"${k === cur ? ' selected' : ''}>${l}</option>`).join('');
+
+  $('view').innerHTML = `
+    <div class="row-between" style="align-items:center;margin-bottom:.3rem"><h2 style="margin:0">${esc(a.full_name || '—')}</h2><button class="btn ghost sm" id="apBack">‹ Back</button></div>
+    <div class="sub" style="color:var(--muted);margin:0 0 .7rem">${APP_STATUS_BADGE[a.status] || a.status} · Applied ${docDate(a.created_at)}${a.location ? ` · ${esc(a.location)}` : ''}${a.rating ? ` · <span style="color:#cfa941">${'★'.repeat(a.rating)}</span>` : ''}</div>
+
+    <div class="section" style="margin-bottom:.7rem">
+      <div class="grid2" style="display:grid;grid-template-columns:1fr 1fr;gap:.2rem .9rem">
+        ${fld('Email', a.email ? `<a href="mailto:${esc(a.email)}">${esc(a.email)}</a>` : '')}
+        ${fld('Phone', a.phone ? `<a href="tel:${esc(a.phone)}">${esc(a.phone)}</a>` : '')}
+        ${fld('Address', [a.address, a.city, a.state, a.zip].filter(Boolean).map(esc).join(', '))}
+        ${fld('Positions applied', esc((a.positions || []).join(', ')))}
+        ${fld('Employment type', esc({ full_time: 'Full-time', part_time: 'Part-time', either: 'Either', seasonal: 'Seasonal / Temporary' }[a.employment_type] || ''))}
+        ${fld('Desired pay', esc(a.desired_pay))}
+        ${fld('Earliest start', a.available_start ? docDate(a.available_start) : '')}
+        ${fld('Hours/week wanted', esc(av.hours_per_week))}
+        ${fld('Days available', esc((av.days || []).join(', ')))}
+        ${fld('Shifts', esc((av.shifts || []).join(', ')))}
+      </div>
+      ${av.note ? `<div style="margin-top:.4rem">${fld('Availability notes', esc(av.note))}</div>` : ''}
+    </div>
+
+    <div class="section" style="margin-bottom:.7rem">
+      <div class="grid2" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:.2rem .9rem">
+        ${fld('Authorized to work in US', yn(a.work_authorized))}
+        ${fld('18 or older', yn(a.over_18))}
+        ${fld('Reliable transport', yn(a.has_transport))}
+        ${fld('Years experience', esc(a.years_experience))}
+        ${fld('Education', esc(a.education))}
+        ${fld('Certifications', esc(a.certifications))}
+        ${fld('Languages', esc(a.languages))}
+        ${fld('Skills', esc(a.skills))}
+        ${fld('How they heard', esc([a.referral_source, a.referred_by].filter(Boolean).join(' · ')))}
+      </div>
+      ${a.cover_note ? `<div style="margin-top:.5rem">${fld('Why they want to work here', `<div style="white-space:pre-wrap">${esc(a.cover_note)}</div>`)}</div>` : ''}
+    </div>
+
+    ${histRows ? `<h3 style="margin:.6rem 0 .2rem;font-size:.95rem">Work history</h3><div class="section" style="margin-bottom:.7rem"><div class="table-wrap"><table><thead><tr><th>Employer</th><th>Dates</th><th>Phone</th><th>Reason for leaving</th></tr></thead><tbody>${histRows}</tbody></table></div></div>` : ''}
+    ${refRows ? `<h3 style="margin:.6rem 0 .2rem;font-size:.95rem">References</h3><div class="section" style="margin-bottom:.7rem"><div class="table-wrap"><table><thead><tr><th>Name</th><th>Relationship</th><th>Phone</th></tr></thead><tbody>${refRows}</tbody></table></div></div>` : ''}
+
+    <div class="section" style="margin-bottom:.7rem">
+      <div class="row-between" style="align-items:center"><strong>Résumé</strong>${a.has_resume ? `<button class="btn sm ghost" id="apResume">⬇ Download${a.resume_size ? ` (${Math.round(a.resume_size / 1024)} KB)` : ''}</button>` : '<span class="sub" style="color:var(--muted)">None attached</span>'}</div>
+      <div class="sub" style="color:var(--muted);font-size:.74rem;margin-top:.3rem">Background-check consent: <strong>${a.bg_check_consent ? 'Given' : 'Not given'}</strong> · Signed: ${esc(a.signature_name || '—')}${a.signed_at ? ` (${docDate(a.signed_at)})` : ''}</div>
+    </div>
+
+    <h3 style="margin:.6rem 0 .2rem;font-size:.95rem">Review</h3>
+    <div class="section" style="margin-bottom:.7rem">
+      <div class="grid2" style="display:grid;grid-template-columns:1fr 1fr;gap:.5rem .9rem">
+        <div><label class="fl">Status</label><select id="apStatus">${opt(APP_STATUS_LBL, a.status)}</select></div>
+        <div><label class="fl">Rating</label><select id="apRating"><option value="">—</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}"${a.rating === n ? ' selected' : ''}>${'★'.repeat(n)} (${n})</option>`).join('')}</select></div>
+        <div><label class="fl">Interview date/time</label><input type="text" id="apIntAt" value="${esc(a.interview_at || '')}" placeholder="e.g. Dec 15, 2:00 PM"></div>
+        <div><label class="fl">Interview location</label><input type="text" id="apIntLoc" value="${esc(a.interview_location || '')}" placeholder="e.g. Cupertino store"></div>
+      </div>
+      <label class="fl">Interview notes / prep</label><textarea id="apIntNote" rows="2" style="width:100%">${esc(a.interview_note || '')}</textarea>
+      <div class="grid2" style="display:grid;grid-template-columns:1fr 2fr;gap:.5rem .9rem;margin-top:.4rem">
+        <div><label class="fl">Background check</label><select id="apBg">${opt(BG_STATUS_LBL, a.bg_check_status)}</select></div>
+        <div><label class="fl">Background-check note</label><input type="text" id="apBgNote" value="${esc(a.bg_check_note || '')}" placeholder="who ran it / result reference"></div>
+      </div>
+      <div class="row-between" style="margin-top:.7rem">
+        <div>${canDelete ? '<button class="btn ghost sm" id="apDelete" style="color:var(--danger,#b91c1c)">Delete application</button>' : ''}</div>
+        <button class="btn sm" id="apSave">Save review</button>
+      </div>
+    </div>
+
+    <h3 style="margin:.6rem 0 .2rem;font-size:.95rem">Notes</h3>
+    <div class="section">
+      <div id="apNotes">${notesHtml}</div>
+      <textarea id="apNoteText" rows="2" placeholder="Add a note (interview prep, screening, decision reasoning)…" style="width:100%;margin-top:.5rem"></textarea>
+      <div style="text-align:right;margin-top:.3rem"><button class="btn sm ghost" id="apAddNote">+ Add note</button></div>
+    </div>`;
+
+  $('apBack').onclick = () => { S.appView = 'list'; S.appDetailId = null; renderApplicants(); };
+  if ($('apResume')) $('apResume').onclick = async () => {
+    try {
+      const res = await fetch(`/api/apply/applications/${id}/resume`, { headers: { Authorization: 'Bearer ' + S.token } });
+      if (!res.ok) throw new Error('No résumé on file.');
+      const url = URL.createObjectURL(await res.blob()); window.open(url, '_blank'); setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e) { toast(e.message, true); }
+  };
+  $('apSave').onclick = async () => {
+    const body = {
+      status: $('apStatus').value,
+      rating: $('apRating').value || null,
+      interview_at: $('apIntAt').value, interview_location: $('apIntLoc').value, interview_note: $('apIntNote').value,
+      bg_check_status: $('apBg').value, bg_check_note: $('apBgNote').value,
+    };
+    try { await api(`/apply/applications/${id}`, { method: 'PATCH', body: JSON.stringify(body) }); toast('Saved'); invalidateAppCache(); renderAppDetail(id); } catch (e) { toast(e.message, true); }
+  };
+  if ($('apDelete')) $('apDelete').onclick = async () => {
+    if (!confirm(`Delete ${a.full_name || 'this application'} permanently? This removes the application, its notes and résumé. This cannot be undone.`)) return;
+    try { await api(`/apply/applications/${id}`, { method: 'DELETE' }); toast('Deleted'); invalidateAppCache(); S.appView = 'list'; S.appDetailId = null; renderApplicants(); } catch (e) { toast(e.message, true); }
+  };
+  $('apAddNote').onclick = async () => {
+    const note = $('apNoteText').value.trim(); if (!note) return;
+    try { await api(`/apply/applications/${id}/notes`, { method: 'POST', body: JSON.stringify({ note }) }); $('apNoteText').value = ''; renderAppDetail(id); } catch (e) { toast(e.message, true); }
+  };
 }
 
 // Pick staff to assign a document to (grouped by location), then send.
@@ -6201,7 +6376,7 @@ async function openAssignPicker(docId, afterCreate) {
   host.querySelector('.modal-bg').onclick = (e) => { if (e.target.classList.contains('modal-bg')) $('asgCancel').onclick(); };
   $('asgSend').onclick = async () => {
     $('asgSend').disabled = true;
-    try { const r = await api(`/hrdocs/documents/${docId}/assign`, { method: 'POST', body: JSON.stringify({ user_ids: sel() }) }); close(); toast(`Sent to ${r.added} staff ✓`); S.docView = 'detail'; S.docDetailId = docId; renderDocsAuthor(); }
+    try { const r = await api(`/hrdocs/documents/${docId}/assign`, { method: 'POST', body: JSON.stringify({ user_ids: sel() }) }); close(); toast(`Sent to ${r.added} staff ✓`); invalidateDocCache(); S.docView = 'detail'; S.docDetailId = docId; renderDocsAuthor(); }
     catch (e) { $('asgErr').textContent = e.message; $('asgSend').disabled = false; }
   };
 }

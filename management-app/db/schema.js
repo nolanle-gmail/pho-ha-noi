@@ -1150,6 +1150,84 @@ function migrate() {
     CREATE INDEX IF NOT EXISTS idx_hr_assign_doc ON hr_document_assignments(document_id, id);
   `);
 
+  // ── Job applications (public "Apply to work here" intake) ───────────────────
+  // A public, no-login page (/apply) collects a typical restaurant job application
+  // and files it here for managers / HR / admins to review, screen, background-check
+  // and prepare for interview. No SSN is ever collected (per the ERMS decision); the
+  // background check is a consent flag + a status reviewers track as they run it
+  // externally. The optional résumé is stored inline as bytes (like message
+  // attachments) and streamed back to authorized reviewers.
+  //   status = new|reviewing|interview|offer|hired|rejected|archived
+  //   positions / availability / work_history / refs = JSON
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS job_applications (
+      id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+      status             TEXT NOT NULL DEFAULT 'new',
+      location_id        INTEGER REFERENCES locations(id),   -- preferred location
+      first_name         TEXT,
+      last_name          TEXT,
+      full_name          TEXT,
+      email              TEXT,
+      phone              TEXT,
+      address            TEXT,
+      city               TEXT,
+      state              TEXT,
+      zip                TEXT,
+      positions          TEXT,                               -- JSON array of positions applied for
+      employment_type    TEXT,                               -- full_time|part_time|either|seasonal
+      desired_pay        TEXT,
+      available_start    TEXT,                               -- earliest start date (ISO)
+      availability       TEXT,                               -- JSON { days:[], shifts:[], hours_per_week, note }
+      work_authorized    INTEGER,                            -- eligible to work in the US (1/0)
+      over_18            INTEGER,                            -- 18 or older (1/0)
+      has_transport      INTEGER,                            -- reliable transportation (1/0)
+      years_experience   TEXT,
+      work_history       TEXT,                               -- JSON array [{employer,title,from,to,phone,reason}]
+      education          TEXT,
+      certifications     TEXT,                               -- e.g. food handler card / ServSafe
+      languages          TEXT,
+      skills             TEXT,
+      refs               TEXT,                               -- JSON array [{name,relationship,phone}]
+      referral_source    TEXT,                               -- how they heard about us
+      referred_by        TEXT,
+      cover_note         TEXT,                               -- anything else / why they want to work here
+      bg_check_consent   INTEGER NOT NULL DEFAULT 0,
+      certify_true       INTEGER NOT NULL DEFAULT 0,
+      signature_name     TEXT,
+      signed_at          TEXT,
+      resume_bytes       BLOB,
+      resume_mime        TEXT,
+      resume_filename    TEXT,
+      resume_kind        TEXT,
+      resume_size        INTEGER,
+      rating             INTEGER,                            -- reviewer rating 1..5
+      interview_at       TEXT,
+      interview_location TEXT,
+      interview_note     TEXT,
+      bg_check_status    TEXT NOT NULL DEFAULT 'not_started',-- not_started|requested|in_progress|clear|flagged
+      bg_check_note      TEXT,
+      hired_user_id      INTEGER REFERENCES users(id),       -- set if converted to a staff account (future)
+      status_changed_at  TEXT,
+      status_changed_by  INTEGER REFERENCES users(id),
+      upload_token       TEXT,                               -- one-time token authorizing the résumé upload
+      ip                 TEXT,
+      user_agent         TEXT,
+      created_at         TEXT DEFAULT (datetime('now')),
+      updated_at         TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_job_apps ON job_applications(status, location_id, id);
+
+    -- Reviewer notes thread on an application (interview prep, screening, decisions).
+    CREATE TABLE IF NOT EXISTS job_application_notes (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      application_id INTEGER NOT NULL REFERENCES job_applications(id) ON DELETE CASCADE,
+      author_id      INTEGER REFERENCES users(id),
+      note           TEXT NOT NULL,
+      created_at     TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_job_app_notes ON job_application_notes(application_id, id);
+  `);
+
   // ── Toast POS integration (read-only) ──────────────────────────────────────
   // Maps each of our locations to a Toast restaurant GUID, and records every data
   // pull so a sync can resume and be audited. The Toast API client itself is

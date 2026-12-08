@@ -1,6 +1,6 @@
 # Phở Hà Nội — Platform Handbook
 
-_Last updated: December 7, 2026_
+_Last updated: December 8, 2026_
 
 One reference for the whole system: how the apps fit together, the full back-end
 database design, the day-to-day workflows, and a role-by-role guide you can hand
@@ -916,6 +916,39 @@ Admin, HR, GM, Regional, Manager, …) work in a new **📝 Documents** section.
   pooled, one retry on a transient failure) — a multi-paragraph doc drafts in a few seconds instead of
   ~15s of back-to-back MyMemory calls. List/report counts are a single grouped query (no per-row N+1),
   and the My-Documents badge loads **non-blocking** on boot. SW mgmt **v285** / staff **v103**.
+* **Instant status tabs (2026-12-07):** the author list fetches **once** and the
+  **All / Drafts / Sent / Archived** pills filter **client-side** — toggling them no longer makes a
+  per-click network round-trip (which left the list frozen until it returned). The cache is invalidated
+  on section entry and after any create / edit / assign / archive / delete / witness, so nothing goes
+  stale. SW mgmt **v286**.
+
+### 🗂️ Applicants — job applications (built 2026-12-07)
+
+A public **"Apply to work with us"** page plus a reviewer console section, so candidates apply online
+and the right people can screen them, prepare for interviews, and track background checks.
+
+* **Public page (no login):** `/apply` (alias `/careers`), served from `public/apply.html` — a branded,
+  mobile-friendly multi-section form (`?loc=<id>` can pre-select a store). It collects a typical
+  restaurant application: preferred **location** (required; the owner chose one general form over
+  per-store links), contact + address, **position(s) applied for**, employment type, desired pay,
+  earliest start, **days/shifts availability**, work eligibility (authorized to work in the US / 18+ /
+  reliable transport — **no SSN is ever collected**, per the ERMS decision), experience + work history
+  (up to 3 jobs), education, certifications (e.g. Food Handler), languages/skills, **references** (up to
+  3), how-they-heard, a free-text note, an **optional résumé upload** (PDF/Word/image, ≤15 MB), a
+  **background-check consent** checkbox, and a typed signature certifying the info is true.
+* **Storage:** `job_applications` (one row per application; résumé stored inline as bytes like message
+  attachments) + `job_application_notes` (reviewer notes thread). Routes in `routes/apply.js`, mounted
+  `/api/apply` before the core router. Résumé upload is a separate token-guarded raw POST
+  (`/api/apply/:id/resume`) so the 1 MB JSON limit doesn't apply and the slot can't be overwritten.
+* **New-application notifications:** on submit, an in-app message goes to the applied store's local
+  managers/leads **+ all HR + every Admin + Advanced Admin (Nha Le)** (owner is the system sender).
+* **Reviewers (console → 🗂️ Applicants):** gated by the **manage** cap, so **store managers + HR + Admin
+  + GM/Regional + Owner** see it. **Store managers see only their own location's applicants**; all-location
+  leadership sees every store. A pipeline of **New → Reviewing → Interview → Offer → Hired → Rejected →
+  Archived** with status counts, a name/email/phone search, per-applicant **rating (1–5★)**, interview
+  date/location/prep notes, a **background-check status** (not started → requested → in progress → clear /
+  flagged) + note, a **notes thread**, and résumé download. Status/search tabs filter **client-side**
+  (fetch-once cache) so they're instant. **Deleting** an application is **org-admin only**. SW mgmt **v287**.
 
 **Payroll timesheet report** (Reports → Timesheets). Reads clocked hours straight from
 `time_entries` (completed shifts only — `worked_minutes` set), grouped per staff member,
