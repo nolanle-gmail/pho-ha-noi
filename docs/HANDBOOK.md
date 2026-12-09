@@ -1,6 +1,6 @@
 # Phở Hà Nội — Platform Handbook
 
-_Last updated: December 8, 2026_
+_Last updated: December 9, 2026_
 
 One reference for the whole system: how the apps fit together, the full back-end
 database design, the day-to-day workflows, and a role-by-role guide you can hand
@@ -3066,15 +3066,16 @@ themselves (next).
 
 #### Time-off requests (staff → manager approval)
 
-Staff request **PTO** or **Paid Sick Leave** themselves, and a manager approves or
-rejects it — no phone calls or paper. (Unpaid Time Off is set by a manager on the
-schedule, not self-requested.)
+Staff request **Unpaid Time Off** or **Sick Leave** themselves, and a manager approves or
+rejects it — no phone calls or paper. (PTO is no longer a self-request option; a manager
+can still set a PTO day directly on the schedule via the shift editor.)
 
 - **Requesting** — on **My Schedule** (Staff app, or the Management console for
   shift-scheduled staff) a **🏖 Request time off** button opens a short form: **type**
-  (PTO / Paid Sick Leave), a **date** or **date range** (or a single day of a set number of
-  **hours**), and an optional **reason**. Submitted requests, with their status, list
-  under **My time-off requests** right there.
+  (**🚫 Unpaid Time Off** or **🤒 Sick Leave**), a **date** or **date range** (or a single
+  day of a set number of **hours**), and an optional **reason**. Approved Sick Leave counts
+  as paid leave; approved Unpaid Time Off is shown on the schedule but **not** paid.
+  Submitted requests, with their status, list under **My time-off requests** right there.
 - **Who gets pinged on submit** — a new request **messages** (a) the **local
   managers/leads at the requester's own store** (active Manager / Assistant Manager /
   Shift Lead / Kitchen Lead), plus (b) **everyone in HR** and (c) the named admin

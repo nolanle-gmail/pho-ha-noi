@@ -3146,7 +3146,7 @@ async function renderMyLeaveRequests() {
   const reqs = d.requests || [];
   if (!reqs.length) { host.innerHTML = ''; return; }
   const chip = (s) => `<span class="badge ${s === 'approved' ? 'ok' : s === 'rejected' ? 'out' : 'gray'}">${s}</span>`;
-  const kindLabel = (k) => k === 'sick' ? '🤒 Paid Sick Leave' : '🏖 PTO';
+  const kindLabel = (k) => k === 'leave' ? '🚫 Unpaid Time Off' : k === 'vacation' ? '🏖 PTO' : '🤒 Sick Leave';
   const span = (r) => r.all_day ? (r.start_date === r.end_date ? fmtDay(r.start_date) : `${fmtDay(r.start_date)} – ${fmtDay(r.end_date)}`) : `${fmtDay(r.start_date)} · ${r.hours}h`;
   host.innerHTML = `<h3 style="margin:1.4rem 0 .5rem">My time-off requests</h3>
     <div class="twrap"><table><thead><tr><th>Type</th><th>Dates</th><th>Status</th><th>Note</th></tr></thead><tbody>
@@ -3162,8 +3162,8 @@ function leaveRequestModal() {
     <div class="err" id="mErr"></div>
     <div class="form-grid">
       <label style="grid-column:1/-1">Type<select id="lrKind">
-        <option value="vacation">🏖 PTO</option>
-        <option value="sick">🤒 Paid Sick Leave</option>
+        <option value="leave">🚫 Unpaid Time Off</option>
+        <option value="sick">🤒 Sick Leave</option>
       </select></label>
       <label>From<input id="lrStart" type="date" value="${today}" min="${today}" /></label>
       <label>To<input id="lrEnd" type="date" value="${today}" min="${today}" /></label>
@@ -3891,7 +3891,7 @@ async function renderLocSchedule() {
         <p class="sub" style="color:var(--muted);margin:.2rem 0 0">Showing staff scheduled as time off. Pending requests are reviewed by managers, owners and HR.</p></div>`;
     } else {
       const reqs = (reqData && reqData.requests) || [];
-      const kindL = (k) => k === 'sick' ? '🤒 Paid Sick Leave' : '🏖 PTO';
+      const kindL = (k) => k === 'leave' ? '🚫 Unpaid Time Off' : k === 'vacation' ? '🏖 PTO' : '🤒 Sick Leave';
       const spanL = (r) => r.all_day ? (r.start_date === r.end_date ? fmtDay(r.start_date) : `${fmtDay(r.start_date)} – ${fmtDay(r.end_date)}`) : `${fmtDay(r.start_date)} · ${r.hours}h`;
       const cards = reqs.map(r => `<div class="sto-req">
         <div class="sto-req-main"><strong>${esc(r.user_name)}</strong> <span class="badge ${ROLE_CHIP[r.user_role] || 'gray'}">${esc(r.user_role)}</span>
@@ -9150,7 +9150,7 @@ async function renderRequests() {
   try { d = await api('/schedule/leave-requests?status=' + _reqStatus); } catch (e) { v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   S.reqPending = d.pending_count || 0; renderMsgTabs();
   const reqs = d.requests || [];
-  const kindLabel = (k) => k === 'sick' ? '🤒 Paid Sick Leave' : '🏖 PTO';
+  const kindLabel = (k) => k === 'leave' ? '🚫 Unpaid Time Off' : k === 'vacation' ? '🏖 PTO' : '🤒 Sick Leave';
   const span = (r) => r.all_day ? (r.start_date === r.end_date ? fmtDay(r.start_date) : `${fmtDay(r.start_date)} – ${fmtDay(r.end_date)}`) : `${fmtDay(r.start_date)} · ${r.hours}h`;
   const chip = (s) => `<span class="badge ${s === 'approved' ? 'ok' : s === 'rejected' ? 'out' : 'gray'}">${s}</span>`;
   const seg = (k, l) => `<button class="btn sm ${_reqStatus === k ? '' : 'ghost'}" data-rs="${k}">${l}</button>`;

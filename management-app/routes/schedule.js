@@ -117,7 +117,8 @@ function schedActor(req) {
   return null;
 }
 const isValidDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) ? String(s) : null;
-const LEAVE_LABEL = { vacation: 'PTO', sick: 'paid sick leave' };
+const LEAVE_LABEL = { vacation: 'PTO', sick: 'sick leave', leave: 'unpaid time off' };
+const LEAVE_REQUEST_KINDS = ['sick', 'leave', 'vacation']; // 'vacation' kept for legacy rows; the form offers sick + leave
 const MAX_LEAVE_DAYS = 60;
 // Location-scoped leaders to ping when a request lands (all-location leadership
 // review from the Requests tab instead, so they aren't pinged per store).
@@ -143,8 +144,8 @@ function fmtRange(a, b) { return a === b ? a : `${a} → ${b}`; }
 router.post('/leave-requests', svcKeyOrJwt, (req, res) => {
   const u = schedActor(req);
   if (!u) return res.status(401).json({ error: 'Unknown staff member.' });
-  const kind = ['vacation', 'sick'].includes(req.body.kind) ? req.body.kind : null;
-  if (!kind) return res.status(400).json({ error: 'Choose PTO or paid sick leave.' });
+  const kind = LEAVE_REQUEST_KINDS.includes(req.body.kind) ? req.body.kind : null;
+  if (!kind) return res.status(400).json({ error: 'Choose a time-off type.' });
   const start = isValidDate(req.body.start_date);
   const end = isValidDate(req.body.end_date || req.body.start_date);
   if (!start || !end) return res.status(400).json({ error: 'Pick valid start and end dates.' });
@@ -255,7 +256,7 @@ router.post('/leave-requests/:id/decide', svcKeyOrJwt, (req, res) => {
   db.prepare(`UPDATE leave_requests SET status=?, decided_by=?, decided_at=datetime('now'), decision_note=? WHERE id=?`).run(decision, u.id, note, lr.id);
   const span = lr.all_day ? fmtRange(lr.start_date, lr.end_date) : `${lr.start_date} (${lr.hours}h)`;
   const body = decision === 'approved'
-    ? `Your ${LEAVE_LABEL[lr.kind]} request for ${span} was approved — your schedule now shows those ${lr.kind} hours.${note ? ` Note: ${note}` : ''}`
+    ? `Your ${LEAVE_LABEL[lr.kind]} request for ${span} was approved — your schedule now shows those ${LEAVE_LABEL[lr.kind]} hours.${note ? ` Note: ${note}` : ''}`
     : `Your ${LEAVE_LABEL[lr.kind]} request for ${span} was not approved. Your schedule is unchanged.${note ? ` Note: ${note}` : ''}`;
   try { notify(u.id, lr.user_id, `Time-off ${decision}`, body); } catch { /* */ }
   auditLog({ user: u }, decision === 'approved' ? 'leave_approve' : 'leave_reject', 'leave_request', lr.id, { kind: lr.kind, start: lr.start_date, end: lr.end_date });

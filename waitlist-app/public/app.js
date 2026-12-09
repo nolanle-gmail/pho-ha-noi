@@ -1341,7 +1341,7 @@ async function renderMySchedule() {
   const byDay = {}; (d.shifts || []).forEach(s => { (byDay[s.shift_date] = byDay[s.shift_date] || []).push(s); });
   const work = (d.shifts || []).filter(s => s.kind === 'work');
   const totalMin = Math.round(work.reduce((n, s) => n + schedSpanH(s.start_time, s.end_time), 0) * 60);
-  const kindLabel = (k) => ({ sick: '🤒 Paid Sick Leave', vacation: '🏖 PTO', leave: '🚫 Unpaid Time Off' }[k] || k);
+  const kindLabel = (k) => ({ sick: '🤒 Sick Leave', vacation: '🏖 PTO', leave: '🚫 Unpaid Time Off' }[k] || k);
   const shiftLine = (s) => {
     const who = team ? `<span class="sched-who">${esc(s.user_name)}</span>${schedSeenEye(s)} ` : '';
     if (s.kind !== 'work') { const hrs = s.all_day ? 'all day' : (s.leave_hours ? `${s.leave_hours}h` : ''); return `<div class="sched-shift">${who}<span class="sched-leave">${kindLabel(s.kind)}${hrs ? ` · ${hrs}` : ''}</span></div>`; }
@@ -1387,7 +1387,7 @@ async function renderMyLeaveReqs() {
   let d; try { d = await api('/myschedule/leave-requests/mine'); } catch { return; }
   const reqs = d.requests || [];
   if (!reqs.length) { host.innerHTML = ''; return; }
-  const kindLabel = (k) => k === 'sick' ? '🤒 Paid Sick Leave' : '🏖 PTO';
+  const kindLabel = (k) => k === 'leave' ? '🚫 Unpaid Time Off' : k === 'vacation' ? '🏖 PTO' : '🤒 Sick Leave';
   const stChip = (s) => `<span class="sched-status ${s}">${s}</span>`;
   const dd = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   const span = (r) => r.all_day ? (r.start_date === r.end_date ? dd(r.start_date) : `${dd(r.start_date)} – ${dd(r.end_date)}`) : `${dd(r.start_date)} · ${r.hours}h`;
@@ -1401,7 +1401,7 @@ function staffLeaveModal() {
   const today = new Date().toISOString().slice(0, 10);
   host.innerHTML = `<div class="modal-bg"><div class="modal"><h3>Request time off</h3>
     <div class="err" id="mErr" style="display:none"></div>
-    <label class="fld">Type<select id="lrKind"><option value="vacation">🏖 PTO</option><option value="sick">🤒 Paid Sick Leave</option></select></label>
+    <label class="fld">Type<select id="lrKind"><option value="leave">🚫 Unpaid Time Off</option><option value="sick">🤒 Sick Leave</option></select></label>
     <label class="fld">From<input id="lrStart" type="date" value="${today}" min="${today}" /></label>
     <label class="fld" id="lrEndWrap">To<input id="lrEnd" type="date" value="${today}" min="${today}" /></label>
     <label class="chk" style="display:flex;gap:.5rem;align-items:center;margin:.3rem 0"><input type="checkbox" id="lrAllDay" checked /> Full day(s)</label>
@@ -1438,7 +1438,7 @@ async function renderStaffRequests() {
   let d; try { d = await api('/myschedule/leave-requests?status=' + _staffReqStatus); } catch (e) { v.innerHTML = msgSegment('requests') + `<div class="empty">${esc(e.message)}</div>`; return; }
   S.reqPending = d.pending_count || 0; renderNav();
   const reqs = d.requests || [];
-  const kindLabel = (k) => k === 'sick' ? '🤒 Paid Sick Leave' : '🏖 PTO';
+  const kindLabel = (k) => k === 'leave' ? '🚫 Unpaid Time Off' : k === 'vacation' ? '🏖 PTO' : '🤒 Sick Leave';
   const dd = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   const span = (r) => r.all_day ? (r.start_date === r.end_date ? dd(r.start_date) : `${dd(r.start_date)} – ${dd(r.end_date)}`) : `${dd(r.start_date)} · ${r.hours}h`;
   const seg = (k, l) => `<button class="navbtn ${_staffReqStatus === k ? 'active' : ''}" data-rs="${k}">${l}</button>`;

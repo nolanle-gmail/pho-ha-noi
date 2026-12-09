@@ -811,7 +811,7 @@ function migrate() {
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id       INTEGER NOT NULL REFERENCES users(id),
       location_id   INTEGER REFERENCES locations(id),   -- the requester's home store at submit time
-      kind          TEXT NOT NULL CHECK(kind IN ('vacation','sick')),
+      kind          TEXT NOT NULL CHECK(kind IN ('vacation','sick','leave')),  -- vacation=PTO (legacy), sick=paid sick leave, leave=unpaid time off
       start_date    TEXT NOT NULL,                        -- ISO date
       end_date      TEXT NOT NULL,                        -- ISO date (>= start_date)
       all_day       INTEGER NOT NULL DEFAULT 1,           -- 1 = full days; 0 = a single day of "hours"
@@ -2017,6 +2017,37 @@ function migrate() {
       }
     } catch (e) { console.error(`attachment kind migration (${t.name}) failed:`, e.message); }
   }
+
+  // Time-off requests used to allow CHECK(kind IN ('vacation','sick')); relax it so staff
+  // can request 'leave' (unpaid time off). SQLite can't ALTER a CHECK, so rebuild the table
+  // when it still carries the old 2-value constraint (data + indexes preserved).
+  try {
+    const row = db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='leave_requests'`).get();
+    if (row && row.sql && /IN\s*\(\s*'vacation'\s*,\s*'sick'\s*\)/.test(row.sql)) {
+      db.exec(`CREATE TABLE leave_requests__new (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id       INTEGER NOT NULL REFERENCES users(id),
+        location_id   INTEGER REFERENCES locations(id),
+        kind          TEXT NOT NULL CHECK(kind IN ('vacation','sick','leave')),
+        start_date    TEXT NOT NULL,
+        end_date      TEXT NOT NULL,
+        all_day       INTEGER NOT NULL DEFAULT 1,
+        hours         REAL,
+        reason        TEXT,
+        status        TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+        decided_by    INTEGER REFERENCES users(id),
+        decided_at    TEXT,
+        decision_note TEXT,
+        created_at    TEXT DEFAULT (datetime('now'))
+      );
+      INSERT INTO leave_requests__new (id, user_id, location_id, kind, start_date, end_date, all_day, hours, reason, status, decided_by, decided_at, decision_note, created_at)
+        SELECT id, user_id, location_id, kind, start_date, end_date, all_day, hours, reason, status, decided_by, decided_at, decision_note, created_at FROM leave_requests;
+      DROP TABLE leave_requests;
+      ALTER TABLE leave_requests__new RENAME TO leave_requests;
+      CREATE INDEX IF NOT EXISTS idx_leave_req_status ON leave_requests(status, location_id);
+      CREATE INDEX IF NOT EXISTS idx_leave_req_user ON leave_requests(user_id, created_at);`);
+    }
+  } catch (e) { console.error('leave_requests kind migration failed:', e.message); }
 
   // Note: existing rows get pay_minutes filled by a background chunked backfill
   // (startPayMinutesBackfill in lib/toastSync), not here — a 247k-row UPDATE would
