@@ -104,7 +104,9 @@ function amountFor({ item, body, parsed }) {
     const w = parseFloat(body.weight != null && body.weight !== '' ? body.weight : (parsed.weightLb != null ? parsed.weightLb : NaN));
     return { catch_weight: 1, qty: w, kind: 'weight' };
   }
-  return { catch_weight: 0, qty: parseFloat(body.quantity), kind: 'count' };
+  // Count items: use the entered quantity, else the count encoded in a PHN label (Q tag).
+  const qRaw = (body.quantity != null && body.quantity !== '') ? body.quantity : (parsed && parsed.qty != null ? parsed.qty : NaN);
+  return { catch_weight: 0, qty: parseFloat(qRaw), kind: 'count' };
 }
 
 // Receive into an EXISTING stock item (add count or weight). Returns {ok}|{error}|{duplicate}.

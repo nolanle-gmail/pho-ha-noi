@@ -1345,7 +1345,7 @@ async function svcIntervalModal(v) {
 const TABS = [
   ['dashboard', 'Dashboard'], ['stock', 'Stock'], ['storage', 'Storage'], ['orders', 'Orders & Reorder'],
   ['transfers', 'Transfers'], ['lots', 'Lots & Expiry'], ['vendors', 'Vendors'],
-  ['reports', 'Reports'], ['activity', 'Activity'], ['catalog', 'Glossary'],
+  ['reports', 'Reports'], ['activity', 'Activity'], ['catalog', 'Glossary'], ['labelmaker', '🏷️ Label Maker'],
 ];
 function renderTabs() {
   $('tabs').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}">${l}</button>`).join('');
@@ -1356,7 +1356,7 @@ function renderTabs() {
 function render() {
   const v = $('view');
   v.innerHTML = '<div class="empty">Loading…</div>';
-  ({ dashboard: renderDashboard, stock: renderStock, storage: renderStorage, glossary: renderGlossary, catalog: renderCatalog, orders: renderOrders, transfers: renderTransfers,
+  ({ dashboard: renderDashboard, stock: renderStock, storage: renderStorage, glossary: renderGlossary, catalog: renderCatalog, labelmaker: renderLabelMaker, orders: renderOrders, transfers: renderTransfers,
      lots: renderLots, vendors: renderVendors, reports: renderReports, activity: renderActivity }[S.tab])();
 }
 
@@ -1379,6 +1379,13 @@ function invRefresh() { if (S.section === 'central') renderCentral(); else if (S
 // "Turn on Phone Scanner" to decode with the device camera. The html5-qrcode library is
 // LAZY-LOADED here (only when the camera is actually turned on) so the hardware path never
 // pays its ~375 KB cost and the service-worker install stays light.
+let _barcodeLibP = null;
+// Lazy-load the (vendored, offline-safe) barcode GENERATOR used by the Label Maker.
+function loadBarcodeLib() {
+  if (window.JsBarcode) return Promise.resolve();
+  if (!_barcodeLibP) _barcodeLibP = new Promise((res, rej) => { const s = document.createElement('script'); s.src = '/JsBarcode.all.min.js'; s.onload = res; s.onerror = () => { _barcodeLibP = null; rej(new Error('Barcode library failed to load — check your connection.')); }; document.head.appendChild(s); });
+  return _barcodeLibP;
+}
 let _scanLibP = null;
 function loadScanLib() {
   if (window.Html5Qrcode) return Promise.resolve();
@@ -1568,8 +1575,9 @@ async function handleScan(code, panel, next, skipInbound) {
   const labelExpiry = p.expiry || packed || '';
   const labelLot = p.lot || '';
   const wt = p.weightLb || '';
-  // A GS1 case/meat label carries real data — show what we read off it.
-  const gs1 = (p.isGs1 || wt || labelExpiry || labelLot || p.serial) ? `<div class="scan-gs1">🏷️ Label${wt ? ` · <strong>${numf(wt)} lb</strong>` : ''}${packed ? ` · packed ${esc(packed)}` : ''}${p.expiry ? ` · exp ${esc(p.expiry)}` : ''}${labelLot ? ` · lot ${esc(labelLot)}` : ''}${p.serial ? ` · #${esc(p.serial)}` : ''}</div>` : '';
+  const qh = (p.qty != null && p.qty !== '') ? p.qty : '';   // count read off a PHN label (Q tag)
+  // A GS1 case/meat label — or our own PHN label — carries real data; show what we read off it.
+  const gs1 = (p.isGs1 || wt || qh !== '' || labelExpiry || labelLot || p.serial) ? `<div class="scan-gs1">🏷️ Label${qh !== '' ? ` · <strong>${numf(qh)} ct</strong>` : ''}${wt ? ` · <strong>${numf(wt)} lb</strong>` : ''}${packed ? ` · packed ${esc(packed)}` : ''}${p.expiry ? ` · exp ${esc(p.expiry)}` : ''}${labelLot ? ` · lot ${esc(labelLot)}` : ''}${p.serial ? ` · #${esc(p.serial)}` : ''}</div>` : '';
   // Order/transfer-aware receiving: if this item is on an open shipped order or in-transit transfer
   // to this location, receive it against that line (match qty → close) before any plain add.
   const inboundLines = (r.inbound ? [...(r.inbound.orders || []), ...(r.inbound.transfers || [])] : []);
@@ -1580,7 +1588,7 @@ async function handleScan(code, panel, next, skipInbound) {
     const addNew = `<button class="btn ghost" id="riNew">Not on an order — add as new stock</button>`;
     const showOne = (L) => {
       const shipped = L.kind === 'order' ? L.shipped_qty : L.quantity;
-      const dflt = wt || L.remaining;
+      const dflt = (qh !== '' ? qh : (wt || L.remaining));
       panel.innerHTML = `<div class="scan-found">📦 <strong>${esc(name)}</strong> — incoming ${L.kind === 'order' ? 'order' : 'transfer'} from <strong>${esc(shortLoc(L.source_name || ''))}</strong>${gs1}
         <div class="muted" style="font-size:.85rem;margin:.3rem 0">${L.kind === 'order' ? `Ordered ${numf(L.requested_qty)} ${esc(unit)} · ` : ''}Shipped <strong>${numf(shipped)} ${esc(unit)}</strong> · received ${numf(L.received_qty)} · <strong>remaining ${numf(L.remaining)}</strong> — closes on an exact match</div>
         <div class="scan-act"><input id="riQty" type="number" value="${dflt}" min="0" step="any" placeholder="${cw ? 'weight received' : 'qty received'}"><button class="btn" id="riGo">📦 Receive</button></div>
@@ -1611,7 +1619,7 @@ async function handleScan(code, panel, next, skipInbound) {
   if (r.in_stock) {
     const it = r.item;
     const cw = !!it.is_catch_weight;
-    const qDflt = cw ? (wt || '') : (wt || 1);
+    const qDflt = cw ? (wt || '') : (qh !== '' ? qh : (wt || 1));
     panel.innerHTML = `<div class="scan-found">✅ <strong>${esc(it.item_name)}</strong> <span class="muted">· on hand ${numf(it.quantity)} ${esc(it.unit)}${cw ? ' ⚖' : ''}${it.vendor_name ? ' · ' + esc(it.vendor_name) : ''}</span>${scanLangs(r.glossary)}${scanSection(it)}${gs1}${boxDiffNote(r)}
       <div class="scan-act"><input id="scQty" type="number" value="${qDflt}" min="0" step="any" placeholder="${cw ? 'net weight' : 'qty'}" title="${cw ? 'Net weight to add (' + esc(it.unit) + ')' : 'Quantity (' + esc(it.unit) + ')'}"><select id="scMode"><option value="in">${cw ? '➕ Add weight' : '➕ Add stock'}</option><option value="count">🔢 Set count</option></select><span class="scan-total" id="scTotal"></span></div>
       <div class="scan-act"><input id="scExp" type="date" title="Expiry / use-by (optional)" value="${esc(labelExpiry)}"><input id="scLot" placeholder="Lot / batch (optional)" value="${esc(labelLot)}"></div>
@@ -1658,8 +1666,8 @@ async function handleScan(code, panel, next, skipInbound) {
     renderNote();
     panel.querySelector('[data-skip]').onclick = next;
     panel.querySelector('[data-new]').onclick = () => {
-      const cwDefault = g && g.is_catch_weight ? '1' : '0';
-      const unitDefault = (g && g.unit) || (wt ? 'lb' : 'each');
+      const cwDefault = (g && g.is_catch_weight) ? '1' : ((wt && qh === '') ? '1' : '0');
+      const unitDefault = (g && g.unit) || (wt && qh === '' ? 'lb' : 'each');
       const catDefault = (g && g.category) || 'Produce';
       $('scSub').innerHTML = `<div class="scan-form">
         <input id="niName" placeholder="Item name / description" value="${esc(g && g.name ? g.name : '')}">
@@ -1668,7 +1676,7 @@ async function handleScan(code, panel, next, skipInbound) {
         <input id="niDesc" placeholder="Description (optional)" value="${esc(g && g.description ? g.description : '')}">
         <div class="scan-row"><label class="scan-lbl" style="flex:1">Catch-weight? <select id="niCW"><option value="0" ${cwDefault === '0' ? 'selected' : ''}>No — count</option><option value="1" ${cwDefault === '1' ? 'selected' : ''}>Yes — by weight</option></select></label></div>
         <div class="scan-row"><input id="niSku" placeholder="SKU (optional)"><input id="niCost" type="number" placeholder="Unit cost $" step="0.01" value="${g && g.default_unit_cost ? g.default_unit_cost : ''}"></div>
-        <div class="scan-row"><input id="niQty" type="number" placeholder="Opening qty / weight" value="${wt || 0}" step="any"><input id="niMin" type="number" placeholder="Reorder at (min)" step="any"><input id="niPar" type="number" placeholder="Par level" step="any"></div>
+        <div class="scan-row"><input id="niQty" type="number" placeholder="Opening qty / weight" value="${qh !== '' ? qh : (wt || 0)}" step="any"><input id="niMin" type="number" placeholder="Reorder at (min)" step="any"><input id="niPar" type="number" placeholder="Par level" step="any"></div>
         <div class="scan-row"><input id="niExp" type="date" title="Expiry / use-by" value="${esc(labelExpiry)}"><input id="niLot" placeholder="Lot / batch" value="${esc(labelLot)}"></div>
         <div class="scan-row"><input id="niShelf" list="niShelfList" placeholder="Shelf / Section (optional)"></div><datalist id="niShelfList"></datalist>
         <div class="scan-row"><input id="niVendor" list="niVendorList" placeholder="Supplier / vendor"><input id="niVCode" placeholder="Supplier item code"></div><datalist id="niVendorList"></datalist>
@@ -1725,7 +1733,7 @@ async function handleShip(code, panel, next, to, toName, refreshOrders, verb) {
   if (!r.in_stock) { panel.innerHTML = `<div class="scan-unknown">🚫 <span class="mono">${esc(key)}</span> isn't stocked at ${esc(invName())}, so there's nothing to ${verb.toLowerCase()} from here. <button class="btn sm ghost" id="shSkip">Skip</button></div>`; $('shSkip').onclick = next; return; }
   const it = r.item; const cw = !!it.is_catch_weight;
   const dest = (toName || '').replace(/\s*\((CK|WH)\)\s*$/, '').trim();
-  let dflt = (r.parsed && r.parsed.weightLb) || 1;
+  let dflt = (r.parsed && (cw ? r.parsed.weightLb : (r.parsed.qty || r.parsed.weightLb))) || 1;
   // Shipping defaults the qty to an open order's remaining; a plain transfer doesn't look at orders.
   if (verb === 'Ship') { try { const ords = await api('/inventory/ship/orders?to_location_id=' + to); const m = ords.find(o => o.item_name === it.item_name && o.remaining > 0); if (m) dflt = m.remaining; } catch { /* ignore */ } }
   panel.innerHTML = `<div class="scan-found">${vIcon} <strong>${esc(it.item_name)}</strong> <span class="muted">· ${numf(it.quantity)} ${esc(it.unit)}${cw ? ' ⚖' : ''} on hand here</span>${scanLangs(r.glossary)}${scanSection(it)}
@@ -1812,8 +1820,9 @@ async function handleUse(code, panel, next) {
   if (!r.in_stock) { panel.innerHTML = `<div class="scan-unknown">🚫 <span class="mono">${esc(key)}</span> isn't stocked at ${esc(invName())}, so there's nothing to use. <button class="btn sm ghost" id="uSkip">Skip</button></div>`; $('uSkip').onclick = next; return; }
   const it = r.item; const cw = !!it.is_catch_weight;
   const wt = (r.parsed && r.parsed.weightLb) || '';
+  const qh = (r.parsed && r.parsed.qty != null && r.parsed.qty !== '') ? r.parsed.qty : '';
   panel.innerHTML = `<div class="scan-found">🍳 <strong>${esc(it.item_name)}</strong> <span class="muted">· ${numf(it.quantity)} ${esc(it.unit)} on hand${cw ? ' ⚖' : ''}</span>${scanLangs(r.glossary)}${scanSection(it)}
-    <div class="scan-act"><input id="uQty" type="number" value="${cw ? (wt || '') : (wt || 1)}" min="0" step="any" placeholder="${cw ? 'weight used' : 'qty used'}"><input id="uReason" placeholder="Reason (e.g. prep, production, serve)"></div>
+    <div class="scan-act"><input id="uQty" type="number" value="${cw ? (wt || '') : (qh !== '' ? qh : (wt || 1))}" min="0" step="any" placeholder="${cw ? 'weight used' : 'qty used'}"><input id="uReason" placeholder="Reason (e.g. prep, production, serve)"></div>
     <div class="scan-act"><button class="btn" id="uGo">🍳 Record use</button><button class="btn ghost" id="uNext">Skip</button></div></div>`;
   $('uNext').onclick = next;
   $('uGo').onclick = async () => {
@@ -1824,6 +1833,290 @@ async function handleUse(code, panel, next) {
     try { const rr = await api('/inventory/barcode/use', { method: 'POST', body: JSON.stringify(body) }); toast(`Used ${numf(qv)} ${esc(it.unit)} · ${it.item_name} → ${numf(rr.item.quantity)} left`); invRefresh(); next(); }
     catch (e) { toast(e.message, true); btn.disabled = false; }
   };
+}
+
+// ── 🏷️ Label Maker ─────────────────────────────────────────────────────────────
+// Make a scannable Code 128 label for a house-made / repacked box and print it on a label
+// printer right when the box is made. The barcode encodes a stable item key (PHN-…) plus this
+// box's count and/or weight (+ optional lot & pack date) — so scanning it later to store /
+// use / ship fills the amount in automatically. Cost is never encoded. Reusable across boxes
+// and locations: the key is the same everywhere; only the per-box count/weight change.
+const LM = { lw: 2.25, lh: 1.25, bh: 48, onePer: true };   // label W/H (in), barcode height (px), one-per-page
+function lmSkuFromName(name) {
+  let s = (name || '').toUpperCase();
+  try { s = s.normalize('NFD').replace(/[̀-ͯ]/g, ''); } catch (e) { /* older browser */ }
+  s = s.replace(/Đ/g, 'D').replace(/[^A-Z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (s.length > 18) s = s.slice(0, 18).replace(/-+$/, '');
+  return s ? 'PHN-' + s : '';
+}
+const lmCleanKey = (v) => (v || '').toUpperCase().replace(/[^A-Z0-9\-]/g, '');
+const lmCleanLot = (v) => (v || '').toUpperCase().replace(/[^A-Z0-9\-]/g, '');
+const lmNum = (v) => { const n = parseFloat(v); return Number.isFinite(n) && n >= 0 ? n : null; };
+function lmPayload(lb) {
+  let p = lb.key;
+  if (lb.count != null) p += '|Q' + lb.count;
+  if (lb.weight != null) p += '|W' + lb.weight;
+  if (lb.lot) p += '|L' + lb.lot;
+  if (lb.date) p += '|D' + lb.date.replace(/-/g, '').slice(2);   // YYYY-MM-DD → YYMMDD
+  return p;
+}
+// A single Code 128 barcode as an SVG, sized to fit the label width, black on white.
+function lmBarcodeSvg(value) {
+  const maxPx = Math.max(120, (LM.lw - 0.22) * 96);              // printable width (CSS px, 96/in)
+  const modules = value.length * 11 + 35;                        // Code 128-B upper bound
+  let bw = maxPx / (modules + 22);
+  bw = Math.max(0.8, Math.min(2.4, bw));
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  JsBarcode(svg, value, { format: 'CODE128', displayValue: false, height: LM.bh, width: bw, margin: Math.ceil(bw * 10), lineColor: '#000', background: '#ffffff' });
+  return svg;
+}
+function lmLabelHTML(lb) {
+  const svgStr = new XMLSerializer().serializeToString(lmBarcodeSvg(lb.payload));
+  const bits = [];
+  if (lb.count != null) bits.push(numf(lb.count) + ' ct');
+  if (lb.weight != null) bits.push(numf(lb.weight) + ' lb');
+  const qty = bits.join('  ·  ');
+  const meta = [lb.lot ? 'Lot ' + lb.lot : '', lb.date || ''].filter(Boolean).join('  ·  ');
+  return `<div class="lm-label" style="width:${LM.lw}in;height:${LM.lh}in">
+    ${lb.loc ? `<span class="lm-tag">${esc(lb.loc)}</span>` : ''}
+    <div class="lm-nm">${esc(lb.name)}</div>
+    <div class="lm-bc">${svgStr}</div>
+    <div class="lm-code">${esc(lb.key)}</div>
+    ${qty ? `<div class="lm-qty">${esc(qty)}</div>` : ''}
+    ${meta ? `<div class="lm-meta">${esc(meta)}</div>` : ''}
+  </div>`;
+}
+function lmRenderSheet() {
+  const host = $('lmSheet'); if (!host) return;
+  const n = S.lmLabels.reduce((a, l) => a + l.copies, 0);
+  $('lmTotal').textContent = n;
+  if (!S.lmLabels.length) { host.innerHTML = '<div class="empty">No labels yet — fill in a box above and press <b>Add to sheet</b>.</div>'; return; }
+  host.innerHTML = S.lmLabels.map((lb, i) =>
+    `<div class="lm-item">${lmLabelHTML(lb)}<div class="lm-item-meta">× ${lb.copies} <button class="btn sm ghost" data-lmdel="${i}">✕ remove</button></div></div>`).join('');
+  host.querySelectorAll('[data-lmdel]').forEach(b => b.onclick = () => { S.lmLabels.splice(+b.dataset.lmdel, 1); lmRenderSheet(); });
+}
+function lmPrint() {
+  if (!S.lmLabels.length) return toast('Add at least one label first.', true);
+  const labels = [];
+  S.lmLabels.forEach(lb => { for (let i = 0; i < lb.copies; i++) labels.push(lmLabelHTML(lb)); });
+  const css = `*{box-sizing:border-box;margin:0;padding:0}
+    @page{ size:${LM.lw}in ${LM.lh}in; margin:0 }
+    body{font-family:Arial,Helvetica,sans-serif;background:#fff;color:#000}
+    .lm-label{background:#fff;color:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;
+      text-align:center;overflow:hidden;padding:0.04in 0.06in;position:relative;${LM.onePer ? 'page-break-after:always;' : 'display:inline-flex;border:1px dotted #bbb;vertical-align:top;'}}
+    .lm-tag{position:absolute;top:2px;right:3px;font:700 8px Arial;color:#fff;background:#000;padding:1px 4px;border-radius:3px;letter-spacing:.03em}
+    .lm-nm{font:700 11px/1.1 Arial;max-width:100%;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+    .lm-bc{margin:1px 0}
+    .lm-bc svg{display:block;max-width:100%;height:auto}
+    .lm-code{font:700 9px Arial;letter-spacing:.02em}
+    .lm-qty{font:700 11px Arial;margin-top:1px}
+    .lm-meta{font:600 8px Arial;color:#222}`;
+  const w = window.open('', '_blank', 'width=520,height=640');
+  if (!w) return toast('Allow pop-ups to print labels.', true);
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>PHN labels</title><style>${css}</style></head><body>${labels.join('')}</body></html>`);
+  w.document.close();
+  w.focus();
+  setTimeout(() => { try { w.print(); } catch (e) { /* user can print manually */ } }, 250);
+}
+
+// ── Native ZPL for Zebra direct-thermal printers (e.g. ZD411d) ───────────────────
+// The printer draws the Code 128 itself (sharpest, exact size, no browser scaling).
+// Zebra resident fonts don't carry Vietnamese glyphs, so the printed NAME is ASCII-folded
+// (the on-screen label and the Glossary keep the real accented name).
+const LM_DPI = 203;                                   // ZD411d standard resolution (8 dots/mm)
+const lmInDots = (inch) => Math.round(inch * LM_DPI);
+function lmAscii(s) {
+  let t = String(s == null ? '' : s);
+  try { t = t.normalize('NFD').replace(/[̀-ͯ]/g, ''); } catch (e) { /* older browser */ }
+  return t.replace(/Đ/g, 'D').replace(/đ/g, 'd');
+}
+const lmZplEsc = (s) => lmAscii(s).replace(/[\^~\\]/g, ' ');   // strip ZPL control chars
+// Exact Code 128 module count for a value (so the ZPL bar width always fits, never clips).
+function lmModules(value) {
+  try {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    JsBarcode(svg, value, { format: 'CODE128', displayValue: false, width: 1, margin: 0, height: 10 });
+    const w = parseInt(svg.getAttribute('width'), 10);
+    if (Number.isFinite(w) && w > 0) return w;
+  } catch (e) { /* fall through */ }
+  return value.length * 11 + 35;                       // subset-B upper bound
+}
+function lmZpl(lb) {
+  const pw = lmInDots(LM.lw), ll = lmInDots(LM.lh);
+  const modules = lmModules(lb.payload);
+  let bw = Math.floor((pw - 44) / modules);            // widest module that fits (quiet zones incl.)
+  bw = Math.max(1, Math.min(3, bw));
+  const bcH = Math.max(40, Math.round(ll * 0.30));
+  const hasTag = !!lb.loc;
+  const bits = [];
+  if (lb.count != null) bits.push(lb.count + ' ct');
+  if (lb.weight != null) bits.push(lb.weight + ' lb');
+  const qty = bits.join('   ');
+  const nameW = hasTag ? pw - 94 : pw - 12;
+  let z = '^XA^CI28' + `^PW${pw}^LL${ll}^LH0,0`;
+  if (hasTag) z += `^FO${pw - 86},12^FB76,1,0,R^A0N,22,22^FD${lmZplEsc(lb.loc)}^FS`;
+  z += `^FO8,12^FB${nameW},2,2,L^A0N,26,26^FD${lmZplEsc(lb.name)}^FS`;
+  z += `^BY${bw},2,${bcH}^FO24,${Math.round(ll * 0.34)}^BCN,${bcH},N,N,N^FD${lb.payload}^FS`;
+  z += `^FO6,${ll - 54}^FB${pw - 12},1,0,C^A0N,22,22^FD${lmZplEsc(lb.key)}^FS`;
+  if (qty) z += `^FO6,${ll - 30}^FB${pw - 12},1,0,C^A0N,28,28^FD${lmZplEsc(qty)}^FS`;
+  return z + '^XZ';
+}
+function lmZplBatch() {
+  const out = [];
+  S.lmLabels.forEach(lb => { for (let i = 0; i < lb.copies; i++) out.push(lmZpl(lb)); });
+  return out.join('\n');
+}
+function lmDownloadZpl(zpl) {
+  const blob = new Blob([zpl], { type: 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = `phn-labels-${new Date().toISOString().slice(0, 10)}.zpl`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+// Best-effort send through the Zebra Browser Print local service (if installed). Returns true on success.
+async function lmBrowserPrintSend(zpl) {
+  const bases = location.protocol === 'https:'
+    ? ['https://localhost:9101', 'https://127.0.0.1:9101']
+    : ['http://localhost:9100', 'http://127.0.0.1:9100', 'https://localhost:9101'];
+  for (const base of bases) {
+    try {
+      const resp = await fetch(base + '/default?type=printer', { method: 'GET' });
+      if (!resp.ok) continue;
+      const d = await resp.json().catch(() => null);
+      const device = d && (d.printer || d.default || d);
+      if (!device || (typeof device === 'object' && !device.uid && !device.name)) continue;
+      const w = await fetch(base + '/write', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ device, data: zpl }) });
+      if (w.ok) return true;
+    } catch (e) { /* try next base */ }
+  }
+  return false;
+}
+async function lmPrintZebra() {
+  if (!S.lmLabels.length) return toast('Add at least one label first.', true);
+  const zpl = lmZplBatch();
+  const btn = $('lmZebra'); if (btn) { btn.disabled = true; btn.textContent = '🦓 Sending…'; }
+  let ok = false;
+  try { ok = await lmBrowserPrintSend(zpl); } catch (e) { ok = false; }
+  if (btn) { btn.disabled = false; btn.textContent = '🦓 Print to Zebra'; }
+  if (ok) { toast('Sent to the Zebra printer ✓'); return; }
+  lmDownloadZpl(zpl);
+  toast('Zebra Browser Print not detected — saved the labels as a .zpl instead (see Printer setup).', true);
+}
+async function lmAdd() {
+  const name = ($('lmName').value || '').trim();
+  let key = lmCleanKey($('lmCode').value.trim());
+  if (!key && name) { key = lmSkuFromName(name); }
+  if (!key) return toast('Enter an item name (or a barcode value).', true);
+  const count = lmNum($('lmCount').value);
+  const weight = lmNum($('lmWeight').value);
+  const lot = lmCleanLot($('lmLot').value.trim());
+  const date = $('lmDate').value || '';
+  const loc = ($('lmLoc').value || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+  const copies = Math.max(1, Math.min(200, parseInt($('lmCopies').value, 10) || 1));
+  const lb = { key, name: name || key, loc, count, weight, lot, date, copies };
+  lb.payload = lmPayload(lb);
+  S.lmLabels.push(lb);
+  // Optionally pre-register in the group Glossary so the first scan needs zero typing.
+  if ($('lmGloss') && $('lmGloss').checked) {
+    const cw = (weight != null && count == null) ? 1 : 0;
+    try {
+      await api('/glossary', { method: 'POST', body: JSON.stringify({ barcode: key, name: lb.name, unit: cw ? 'lb' : 'each', is_catch_weight: cw, category: 'House-made' }) });
+      toast(`${lb.name} saved to Glossary`);
+    } catch (e) { toast('Glossary: ' + e.message, true); }
+  }
+  lmRenderSheet();
+  // reset per-box fields; keep key/name/loc/size so the next box of the same item is quick
+  $('lmCount').value = ''; $('lmWeight').value = ''; $('lmLot').value = ''; $('lmCopies').value = 1;
+  $('lmName').focus();
+}
+async function renderLabelMaker() {
+  S.lmLabels = S.lmLabels || [];
+  $('view').innerHTML = `<div class="section"><div class="muted">Loading barcode engine…</div></div>`;
+  try { await loadBarcodeLib(); } catch (e) { $('view').innerHTML = `<div class="section"><div class="empty">🏷️ ${esc(e.message)}</div></div>`; return; }
+  const canGloss = myCap('ops');
+  $('view').innerHTML = `<style>
+    .lm-wrap{display:flex;flex-direction:column;gap:1rem}
+    .lm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.6rem .8rem}
+    .lm-grid label{display:block;font-size:.7rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.03em;margin:0 0 .25rem}
+    .lm-grid input{width:100%}
+    .lm-hint{font-size:.72rem;color:var(--muted);margin-top:.2rem}
+    .lm-actions{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;margin-top:.3rem}
+    .lm-sheet{display:flex;flex-wrap:wrap;gap:.8rem;margin-top:.4rem}
+    .lm-item{display:flex;flex-direction:column;gap:.3rem;align-items:center}
+    .lm-item-meta{font-size:.78rem;color:var(--muted);display:flex;align-items:center;gap:.5rem}
+    .lm-label{background:#fff;color:#000;border:1px solid #cbd5cf;border-radius:4px;display:flex;flex-direction:column;
+      align-items:center;justify-content:center;text-align:center;overflow:hidden;padding:4px 6px;position:relative}
+    .lm-tag{position:absolute;top:3px;right:4px;font:700 8px Arial;color:#fff;background:#000;padding:1px 4px;border-radius:3px}
+    .lm-nm{font:700 11px/1.1 Arial;color:#000;max-width:100%;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+    .lm-bc{margin:1px 0}.lm-bc svg{display:block;max-width:100%;height:auto}
+    .lm-code{font:700 9px Arial;color:#000;letter-spacing:.02em}.lm-qty{font:700 11px Arial;color:#000;margin-top:1px}.lm-meta{font:600 8px Arial;color:#222}
+  </style>
+  <div class="lm-wrap">
+    <div class="overview-hero"><h2>🏷️ Label Maker</h2><p>Make a scannable barcode for a box of a house-made or repacked item and print it on your label printer. Each label carries this box's <strong>count</strong> and/or <strong>weight</strong>, so scanning it later to store, use, or ship fills in the amount automatically. The same item key works at every location.</p></div>
+
+    <div class="section">
+      <div class="lm-grid">
+        <div style="grid-column:1/-1"><label>Item name</label><input id="lmName" placeholder="e.g. Eggrolls (frozen, raw)" autocomplete="off"></div>
+        <div><label>Barcode value</label><input id="lmCode" placeholder="PHN-EGGROLLS" autocomplete="off" spellcheck="false"><div class="lm-hint">Auto from the name — the stable item key (letters, numbers, dashes).</div></div>
+        <div><label>Count (this box)</label><input id="lmCount" type="number" min="0" step="any" placeholder="e.g. 12"><div class="lm-hint">Pieces in this box. Leave blank if tracked by weight.</div></div>
+        <div><label>Weight lb (this box)</label><input id="lmWeight" type="number" min="0" step="any" placeholder="e.g. 10"><div class="lm-hint">Net weight of this box. Leave blank if tracked by count.</div></div>
+        <div><label>Lot / batch <span style="text-transform:none;font-weight:400">(optional)</span></label><input id="lmLot" placeholder="e.g. A12" autocomplete="off"></div>
+        <div><label>Pack date <span style="text-transform:none;font-weight:400">(optional)</span></label><input id="lmDate" type="date"></div>
+        <div><label>Location tag <span style="text-transform:none;font-weight:400">(optional)</span></label><input id="lmLoc" placeholder="CK / WH / FRE" maxlength="6" autocomplete="off"><div class="lm-hint">Printed badge only — the barcode is the same everywhere.</div></div>
+        <div><label>Copies (boxes)</label><input id="lmCopies" type="number" min="1" max="200" value="1"></div>
+      </div>
+      ${canGloss ? `<label style="display:flex;align-items:center;gap:.4rem;margin:.7rem 0 0;font-size:.85rem"><input type="checkbox" id="lmGloss"> Also add this item to the Glossary now <span class="muted">(so the first scan needs no typing)</span></label>` : ''}
+      <div class="lm-actions"><button class="btn" id="lmAdd">＋ Add to sheet</button><span class="muted" id="lmLive" style="font-size:.82rem"></span></div>
+      <details style="margin-top:.6rem"><summary style="cursor:pointer;color:var(--accent,#2e7d57);font-weight:600;font-size:.85rem">Label size &amp; printing</summary>
+        <div class="lm-grid" style="margin-top:.6rem">
+          <div><label>Label width (in)</label><input id="lmLW" type="number" min="1" max="8" step="0.05" value="${LM.lw}"></div>
+          <div><label>Label height (in)</label><input id="lmLH" type="number" min="0.6" max="6" step="0.05" value="${LM.lh}"></div>
+          <div><label>Barcode height (px)</label><input id="lmBH" type="number" min="24" max="140" step="2" value="${LM.bh}"></div>
+          <div><label>Layout</label><select id="lmOne"><option value="1" selected>One label per page (label printer)</option><option value="0">Pack onto a sheet (Avery)</option></select></div>
+        </div>
+        <div class="lm-hint" style="margin-top:.4rem">Default is a 2.25 × 1.25 in thermal label, one per page. Change the size to match your roll, then Print.</div>
+      </details>
+    </div>
+
+    <div class="section">
+      <div class="row-between" style="margin-bottom:.6rem"><h3 style="margin:0">Print sheet · <span id="lmTotal">0</span> label(s)</h3>
+        <div class="lm-actions" style="margin:0"><button class="btn" id="lmZebra" title="Send native ZPL to a Zebra printer (ZD411d) via Zebra Browser Print — sharpest, exact size">🦓 Print to Zebra</button><button class="btn ghost" id="lmPrint" title="Print through your browser + any printer driver (incl. the Zebra Windows driver)">🖨 Print (any printer)</button><button class="btn ghost" id="lmClear">Clear all</button></div></div>
+      <div class="lm-sheet" id="lmSheet"></div>
+      <details style="margin-top:.8rem"><summary style="cursor:pointer;color:var(--accent,#2e7d57);font-weight:600;font-size:.85rem">🖨️ Zebra ZD411d setup</summary>
+        <div style="font-size:.85rem;color:var(--muted);line-height:1.55;margin-top:.5rem">
+          The ZD411d is a <b>direct-thermal</b> printer (no ink) that speaks <b>ZPL</b> — load direct-thermal labels and run the printer's auto-calibration once.
+          <div style="margin-top:.5rem"><b>🦓 Print to Zebra (best — sharpest barcode):</b> install the free <b>Zebra Browser Print</b> app on the PC (from zebra.com), connect the ZD411d by USB, then click <b>Print to Zebra</b> — the printer draws the barcode itself at the exact size. If Browser Print isn't found, a <code>.zpl</code> file downloads instead (send it with Zebra Setup Utilities).</div>
+          <div style="margin-top:.5rem"><b>🖨 Print (any printer):</b> install the Zebra Windows driver, then use this button and in the print dialog pick the Zebra, set <b>Paper = your label size</b>, <b>Margins = None</b>, <b>Scale = 100%</b>. Works with no extra app.</div>
+          <div style="margin-top:.5rem">Keep <b>Label width ≤ 2.2 in</b> (the ZD411d's max print width). Short item keys scan best — long codes make thinner bars.</div>
+        </div></details>
+    </div>
+
+    <div class="section">
+      <h3 style="margin:0 0 .3rem">How it flows into inventory</h3>
+      <ol class="muted" style="font-size:.85rem;line-height:1.5;margin:.2rem 0 0;padding-left:1.1rem">
+        <li><b>Make the box, stick the label</b> — enter this box's count or weight, print, done.</li>
+        <li>At the <b>Central Kitchen / Warehouse</b> open <b>📠 Scan</b> → scan the box. The count/weight is read off the label and pre-filled — just confirm to store it.</li>
+        <li>First time a new item is scanned, name it once${canGloss ? ' (or tick “add to Glossary” here to skip even that)' : ''}; after that every scan knows it.</li>
+        <li><b>Use</b> or <b>ship</b> later by scanning the same label — the amount pre-fills from the barcode.</li>
+      </ol>
+    </div>
+  </div>`;
+
+  const syncLive = () => { const k = lmCleanKey($('lmCode').value.trim()) || lmSkuFromName($('lmName').value); const n = Math.max(1, parseInt($('lmCopies').value, 10) || 1); $('lmLive').textContent = k ? `→ ${n} × ${k}` : ''; };
+  let codeEdited = false;
+  $('lmName').oninput = () => { if (!codeEdited) $('lmCode').value = lmSkuFromName($('lmName').value); syncLive(); };
+  $('lmCode').oninput = () => { codeEdited = true; const v = lmCleanKey($('lmCode').value); if (v !== $('lmCode').value) $('lmCode').value = v; syncLive(); };
+  $('lmCopies').oninput = syncLive;
+  $('lmLW').onchange = () => { LM.lw = Math.max(1, Math.min(8, parseFloat($('lmLW').value) || 2.25)); lmRenderSheet(); };
+  $('lmLH').onchange = () => { LM.lh = Math.max(0.6, Math.min(6, parseFloat($('lmLH').value) || 1.25)); lmRenderSheet(); };
+  $('lmBH').onchange = () => { LM.bh = Math.max(24, Math.min(140, parseInt($('lmBH').value, 10) || 48)); lmRenderSheet(); };
+  $('lmOne').onchange = () => { LM.onePer = $('lmOne').value === '1'; };
+  $('lmAdd').onclick = lmAdd;
+  $('lmPrint').onclick = lmPrint;
+  $('lmZebra').onclick = lmPrintZebra;
+  $('lmClear').onclick = () => { if (S.lmLabels.length && confirm('Clear all labels from the sheet?')) { S.lmLabels = []; lmRenderSheet(); } };
+  lmRenderSheet();
 }
 
 // Full scan history for an item — every box's weight, dates, lot, serial + all barcode data.
@@ -9927,10 +10220,10 @@ async function openAddChatMembers(gid, existingIds) {
 // Staff / scheduling / tasks / clock for the Central Kitchen live in the unified systems —
 // the main Staff Directory and the location's own Staff · Schedule · Day Tasks · Time Clock tabs
 // under Locations (the CK is a normal location there), so there's no CK-only staff tab.
-const CK_TABS = [['overview', 'Overview'], ['stock', 'Stock'], ['catalog', 'Glossary'], ['storage', 'Storage'],
+const CK_TABS = [['overview', 'Overview'], ['stock', 'Stock'], ['catalog', 'Glossary'], ['labelmaker', '🏷️ Label Maker'], ['storage', 'Storage'],
   ['orders', 'Orders & Reorder'], ['transfers', 'Transfers'], ['lots', 'Lots & Expiry'], ['vendors', 'Vendors'],
   ['reports', 'Reports'], ['distribution', 'Distribution'], ['fulfillment', 'Fulfillment']];
-const CK_RENDER = { overview: renderDashboard, glossary: renderGlossary, catalog: renderCatalog, stock: renderStock, storage: renderStorage,
+const CK_RENDER = { overview: renderDashboard, glossary: renderGlossary, catalog: renderCatalog, labelmaker: renderLabelMaker, stock: renderStock, storage: renderStorage,
   orders: renderOrders, transfers: renderTransfers, lots: renderLots, vendors: renderVendors, reports: renderReports,
   distribution: renderHubDistribution, fulfillment: renderCkFulfillment };
 function renderCkTabs() {
@@ -9953,11 +10246,11 @@ async function renderCentral() {
 // ships/transfers items to any location (manual ship via the scanner/Transfers).
 // Warehouse staff/scheduling/tasks/clock live in the unified systems too (see the CK note above) —
 // manage them under Locations → this warehouse → Staff · Schedule · Day Tasks · Time Clock.
-const WH_TABS = [['overview', 'Overview'], ['stock', 'Stock'], ['catalog', 'Glossary'],
+const WH_TABS = [['overview', 'Overview'], ['stock', 'Stock'], ['catalog', 'Glossary'], ['labelmaker', '🏷️ Label Maker'],
   ['storage', 'Storage'], ['orders', 'Orders & Reorder'], ['transfers', 'Transfers'],
   ['lots', 'Lots & Expiry'], ['vendors', 'Vendors'], ['reports', 'Reports'],
   ['distribution', 'Distribution']];
-const WH_RENDER = { overview: renderWhOverview, glossary: renderGlossary, catalog: renderCatalog, stock: renderStock,
+const WH_RENDER = { overview: renderWhOverview, glossary: renderGlossary, catalog: renderCatalog, labelmaker: renderLabelMaker, stock: renderStock,
   storage: renderStorage, orders: renderOrders, transfers: renderTransfers, lots: renderLots, vendors: renderVendors,
   reports: renderReports, distribution: renderHubDistribution };
 function renderWhTabs() {

@@ -1,6 +1,6 @@
 # Phở Hà Nội — Platform Handbook
 
-_Last updated: December 9, 2026_
+_Last updated: December 10, 2026_
 
 One reference for the whole system: how the apps fit together, the full back-end
 database design, the day-to-day workflows, and a role-by-role guide you can hand
@@ -1274,6 +1274,13 @@ consult the Glossary too).
   (21) is ignored for matching**, so every case of the same product resolves to one item
   (this was the bug: previously the whole varying string was stored, so each case looked new).
 - **Code 39 / Code 128** alphanumeric SKUs — kept verbatim.
+- **PHN Label Maker payload** (our own, see §3.5c) — a pipe-delimited Code 128 string
+  `KEY|Q12|W10.5|L A12|D261209`. The **KEY** (e.g. `PHN-EGGROLLS`) is the stable stock key,
+  kept verbatim exactly as a bare scan; the tags are read off the label — **Q** = unit count,
+  **W** = net weight (lb), **L** = lot/batch, **D** = pack date (YYMMDD). Any subset, order-free.
+  **Cost is never encoded.** A count encoded here pre-fills the receive amount just like a GS1
+  weight does (`amountFor` in `lib/receive.js` falls back to `parsed.qty`), so a house-made box
+  scans straight into stock with no typing.
 
 On a scan, the extracted weight pre-fills the receive quantity (a 42.94 lb case → 42.94), and
 the label's date + lot flow into the received **`inventory_lots`** row for **expiry / FIFO /
@@ -1282,6 +1289,39 @@ SKU, unit, unit cost, quantity, **reorder (min) & par levels**, expiry/lot, and 
 **supplier + supplier product code** (`inventory.vendor_id` / `vendor_code`; pick an existing
 vendor or type a new name to quick-add one at that location) — pre-filled from the label where
 possible.
+
+### 3.5c Label Maker — barcodes for house-made boxes
+
+A **🏷️ Label Maker** tab — sitting **next to Glossary** in the Inventory, Central Kitchen and
+Warehouse tab bars (OPS-gated) — generates a **scannable Code 128 label** for a house-made or
+repacked box and prints it on a **label printer** right when the box is made — so staff can label a box and scan it into stock later. The barcode is vendored offline
+(`public/JsBarcode.all.min.js`, lazy-loaded like the camera scanner); nothing hits a CDN.
+
+- **Stable key + per-box data.** The value is `PHN-<ITEM>` (auto-made from the name, editable;
+  the `PHN-` prefix can never collide with a real retail UPC or trip the weighed-`2…` / GS1-`01…`
+  cases in `parseScan`). Each label also carries **this box's** count and/or net weight (and
+  optional lot & pack date) encoded as the §3.5b PHN payload — so the *same item* is relabeled
+  per box with its own **12 ct** or **10 lb**, **25 ct** or **15 lb**, etc. **Cost is not encoded.**
+- **Scan-to-store, no typing.** Scanning the label at the CK/Warehouse pre-fills the count/weight
+  on the receive form (and the use / ship forms) from the barcode; first time a new key is seen,
+  name it once — or tick **"add to Glossary now"** on the Label Maker to skip even that (`POST
+  /api/glossary`). The same key works at every location.
+- **Printing — two paths.** Defaults to a **2.25 × 1.25 in** thermal label, **one label per page**
+  (adjustable width/height/barcode-height + an Avery "pack onto a sheet" layout). **Copies** prints N
+  identical labels (one per box); several different items can be queued onto one sheet.
+  - **🖨 Print (any printer)** — a clean pop-up document with `@page { size: <w>in <h>in }`, labels
+    hard-set **black-on-white** so dark mode never breaks scannability. Works through any OS driver,
+    incl. the **Zebra Windows driver** (raster). The barcode text shows the **key only**; the human
+    count/weight is a separate line.
+  - **🦓 Print to Zebra** — native **ZPL** for Zebra direct-thermal printers (e.g. the **ZD411d**,
+    203 dpi). `lmZpl()` builds `^BCN` Code 128 sized to the label, picking the widest bar module that
+    still fits (JsBarcode's exact module count → `^BY`), ASCII-folds the name (`^CI28` + Zebra
+    resident fonts don't carry Vietnamese glyphs, so e.g. "Nem Nướng" prints "Nem Nuong"; the
+    on-screen label and Glossary keep the accents), and sends it via the **Zebra Browser Print** local
+    service (`lmBrowserPrintSend` probes `https://localhost:9101` / `http://localhost:9100`). If
+    Browser Print isn't installed it falls back to **downloading a `.zpl`**. ZD411d max print width is
+    **2.2 in** — keep the label ≤ 2.2 in; short keys scan best (long codes → thinner bars). ZPL layout
+    validated via Labelary (8 dpmm). A **🖨️ Zebra ZD411d setup** help panel is in the tab.
 
 The **supplier is a first-class field on every item**, not just scanned ones: it shows as a
 **Supplier** column on both the **Stock** and **Glossary** tables and is set/edited in the item

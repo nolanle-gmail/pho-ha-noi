@@ -2996,6 +2996,37 @@ const check = (name, ok, detail = '') => {
       // (No user cleanup: this is the last block on a throwaway temp DB, and the
       // manager's POSTs leave audit/activity-log rows that reference the user.)
     }
+
+    // ── 🏷️ Label Maker payloads (PHN-…|Q|W|L|D) parse + receive-by-count ─────────
+    {
+      const { parseScan } = require('../lib/barcode');
+      const { resolveScan, receiveExisting, createAndReceive } = require('../lib/receive');
+      const db = require('../db/database');
+
+      const p1 = parseScan('PHN-EGGROLLS');
+      check('PHN label: bare key keeps verbatim code', p1.code === 'PHN-EGGROLLS' && p1.gtin === null && p1.qty === null);
+      const p2 = parseScan('PHN-EGGROLLS|Q12');
+      check('PHN label: count (Q) parsed, code is the key', p2.code === 'PHN-EGGROLLS' && p2.qty === 12);
+      const p3 = parseScan('PHN-EGGROLLS|Q25|W15.25|LA12|D261209');
+      check('PHN label: Q/W/L/D all parsed', p3.qty === 25 && p3.weightLb === 15.25 && p3.lot === 'A12' && p3.packDate === '2026-12-09');
+      check('PHN label: cost is never encoded (no cost field)', p3.unitCost === undefined && p3.cost === undefined);
+      // Existing formats are untouched by the new branch.
+      check('plain UPC still normalizes to a GTIN', parseScan('0602569000493').gtin === '602569000493');
+      check('AvaWeigh scale label still decoded (weight only)', parseScan('2156000002372').weightLb === 2.37);
+      check('GS1-128 still parsed (GTIN + net weight)', parseScan('(01)96063000120625(3202)004294').weightLb === 42.94);
+
+      // End-to-end: a count encoded on the label is received without typing a quantity.
+      const loc = db.prepare('SELECT id FROM locations ORDER BY id LIMIT 1').get().id;
+      const user = { id: 1 };
+      const cr = createAndReceive({ locId: loc, body: { barcode: 'PHN-SMOKE-ROLL|Q12', item_name: 'Smoke rolls', unit: 'each', is_catch_weight: 0 }, user });
+      check('PHN receive: new count item opens at encoded Q12', cr.ok && cr.received === 12);
+      const stored = db.prepare('SELECT barcode, quantity FROM inventory WHERE location_id=? AND barcode=?').get(loc, 'PHN-SMOKE-ROLL');
+      check('PHN receive: stored barcode is the clean key (no |Q…)', !!stored && stored.barcode === 'PHN-SMOKE-ROLL');
+      const info = resolveScan({ locId: loc, code: 'PHN-SMOKE-ROLL|Q25' });
+      check('PHN receive: resolveScan matches the item by key', info.in_stock && info.code === 'PHN-SMOKE-ROLL' && info.parsed.qty === 25);
+      const rx = receiveExisting({ locId: loc, item: info.item, body: { code: 'PHN-SMOKE-ROLL|Q25', confirm: true }, user });
+      check('PHN receive: Q25 added with no typed quantity (12→37)', rx.ok && rx.added === 25 && rx.item.quantity === 37);
+    }
   } catch (e) {
     fail++; console.log('  FAIL  exception: ' + e.message);
   } finally {

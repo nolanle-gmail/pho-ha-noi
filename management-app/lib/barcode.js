@@ -33,7 +33,34 @@ function parseScan(raw) {
   // Strip a leading AIM symbology identifier the scanner may prepend (e.g. "]C1", "]d2", "]e0").
   const s = s0.replace(/^\][A-Za-z0-9][0-9A-Za-z]/, '');
   const GS = String.fromCharCode(29);   // FNC1 group separator
-  const res = { raw: s, isGs1: false, code: null, gtin: null, lot: null, serial: null, prodDate: null, packDate: null, expiry: null, weightLb: null, weightKg: null, scaleCode: null, weighed: false, ais: null };
+  const res = { raw: s, isGs1: false, code: null, gtin: null, qty: null, lot: null, serial: null, prodDate: null, packDate: null, expiry: null, weightLb: null, weightKg: null, scaleCode: null, weighed: false, ais: null };
+
+  // ── Private PHN label payload (our own Label Maker) ────────────────────────────
+  // A pipe-delimited, order-free payload we print on house-made / repacked boxes:
+  //   KEY|Q12|W10.5|L0917|D261209
+  // KEY is a plain alphanumeric item key (e.g. PHN-EGGROLLS) — it stays the stable stock
+  // key, exactly as a bare scan would. Tags (any subset, optional): Q=unit count,
+  // W=net weight in lb, L=lot/batch, D=pack date (YYMMDD). Cost is never encoded. A bare
+  // KEY with no '|' is untouched and falls through to the normal alphanumeric path below.
+  if (s.indexOf('|') > 0 && /^[A-Za-z]/.test(s) && !/\(\d{2,4}\)/.test(s) && s.indexOf(GS) < 0) {
+    const parts = s.split('|');
+    const key = parts[0].trim();
+    if (key) {
+      res.code = key; res.gtin = null;
+      for (let i = 1; i < parts.length; i++) {
+        const tok = parts[i].trim();
+        if (!tok) continue;
+        const tag = tok[0].toUpperCase();
+        const val = tok.slice(1).trim();
+        if (!val) continue;
+        if (tag === 'Q') { const q = parseFloat(val); if (Number.isFinite(q) && q >= 0) res.qty = q; }
+        else if (tag === 'W') { const w = parseFloat(val); if (Number.isFinite(w) && w > 0) { res.weightLb = +w.toFixed(3); res.weightKg = +(w / 2.20462).toFixed(3); } }
+        else if (tag === 'L') res.lot = val;
+        else if (tag === 'D') { const d = gs1Date(val.replace(/\D/g, '')); if (d) res.packDate = d; }
+      }
+      return res;
+    }
+  }
 
   const looksGs1 = /\(\d{2,4}\)/.test(s) || s.indexOf(GS) >= 0 || /^01\d{14}/.test(s) || /^00\d{18}/.test(s) || /^02\d{14}/.test(s);
   if (!looksGs1) {
