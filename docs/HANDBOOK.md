@@ -1,6 +1,6 @@
 # Phở Hà Nội — Platform Handbook
 
-_Last updated: December 10, 2026_
+_Last updated: December 11, 2026_
 
 One reference for the whole system: how the apps fit together, the full back-end
 database design, the day-to-day workflows, and a role-by-role guide you can hand
@@ -2960,7 +2960,15 @@ seven days):
 - **Schedule straight from a role row (2026-12-04).** Each role/day cell in **By role** has a **+**.
   It opens the shift modal in **role mode**: the title is **"Schedule — &lt;Role&gt;"** (the role, not a
   name), a **Staff dropdown** lists every staff member at the location (with their job title) so the
-  manager picks who works it, and the role's **job(s) are pre-checked** in **Assign jobs** — which stays
+  manager picks who works it, and the role's **job(s) are pre-checked** in **Assign jobs** (editable — see
+  below). **Who's off that day is flagged (2026-12-10).** The dropdown still
+  lists **everyone** (the manager decides), but anyone with **approved time off on that day** — Paid Sick
+  Leave, PTO, or Unpaid Time Off, counting leave booked at **any store they work at** — is marked inline,
+  e.g. *"Anh Truong · General Manager — ⚠ 🤒 Paid Sick Leave · not available"*, and **picking one shows an
+  amber warning** under the dropdown ("…is on … this day — they're not available. Scheduling anyway overlaps
+  their approved time off."). Same marking is applied in **reassign** mode (editing a shift → pick a
+  replacement). Front-end only (`leaveNoteFor` / `setStaffWarn` in `shiftModal`, `public/app.js`); it reads
+  the leave shifts already in `/schedule/week`. The **Assign jobs** list stays
   fully editable, so the manager can add extra roles to that person (a Leader shift that also gets Host
   then shows under the **"Host, Leader"** row). Picking the staff member **rebinds the live overtime check**
   (8h/day, 40h/week across all their locations) to that person, and the **cross-location double-book guard**
@@ -3015,16 +3023,29 @@ seven days):
 - **View filters** — a bar above the grid lets whoever is viewing narrow it down without
   changing anyone's schedule (the choices are remembered in that browser):
   - **Scheduled only** — hide staff with no scheduled hours in the current view.
-  - **This location only** — hide the read-only "@ store" cards for shifts a person works
-    at other locations, so the grid shows just this store's shifts. The under-name
-    `hrs / $pay` total then counts only this location's hours.
+  - **This location only** — hide the read-only "@ store" cards for **work** shifts a person
+    works at other locations, so the grid shows just this store's shifts. The under-name
+    `hrs / $pay` total then counts only this location's hours. (Approved **time off** booked at
+    another store still shows — as a dashed, read-only **PTO / Sick / Unpaid** card with a
+    *home: <store>* hint — because being off applies everywhere; it's edited from the home
+    store's grid, not here.)
   - **Show hours & pay** — turn the under-name `hrs / $pay` line on or off.
   - **Time off & requests** — narrow the grid to only staff **scheduled as time off**
     (PTO, Paid Sick Leave or Unpaid Time Off) in the current view, and show a panel of the
-    location's **pending time-off requests** awaiting approval. Managers / owner / HR (the
-    `manage` cap) can **Approve** or **Reject** each request **inline** — approving writes
-    the leave shifts and re-renders the schedule on the spot, without switching to Messages
-    → Requests. (An all-location approver's list is scoped to the store being viewed.)
+    **pending time-off requests** awaiting approval. Managers / owner / HR (the `manage` cap)
+    can **Approve** or **Reject** each request **inline** — approving writes the leave shifts
+    and re-renders the schedule on the spot, without switching to Messages → Requests. (An
+    all-location approver's list is scoped to the store being viewed.)
+    - **Shows across every store a person works at (2026-12-10)** — time off follows the
+      person, not just their home store. A request is *booked* and *reviewed* at the staffer's
+      **home** store, but it means they're off everywhere, so a manager building the schedule
+      at **any** store the person also works at (an `staff_locations` link) now sees it:
+      the filter surfaces them, and the pending-requests panel lists their request
+      (`GET /schedule/leave-requests?works_at=1&location_id=…` broadens the scope to
+      home-store **or** also-works). A request whose home store is **not** the one being viewed
+      shows a **home-store badge** and is **read-only** there (no Approve/Reject) — approval
+      authority is unchanged: all-location leadership, or a manager of the request's home store.
+      The Messages → Requests tab (no `works_at`) is unchanged.
   - **Position** — show only one job title (the dropdown lists the positions present at this
     location, in the same group order as the rows).
   - **🔎 Search name** — a live locator next to the Position dropdown: type a few letters and

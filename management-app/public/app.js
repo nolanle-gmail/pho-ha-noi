@@ -4065,7 +4065,7 @@ async function renderLocSchedule() {
     [data, jobs, reqData] = await Promise.all([
       api('/schedule/week?location_id=' + S.locDetailId + (weekParam ? '&week=' + weekParam : '')),
       api('/schedule/jobs?active=1'),
-      wantReqs ? api('/schedule/leave-requests?status=pending&location_id=' + S.locDetailId).catch(() => ({ requests: [] })) : Promise.resolve(null),
+      wantReqs ? api('/schedule/leave-requests?status=pending&works_at=1&location_id=' + S.locDetailId).catch(() => ({ requests: [] })) : Promise.resolve(null),
     ]);
   } catch (e) { $('locBody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   S.schedWeek = data.week_start;
@@ -4091,6 +4091,8 @@ async function renderLocSchedule() {
     const dayShifts = st.shifts.filter(s => s.shift_date === day);
     const here = dayShifts.filter(s => String(s.location_id) === String(data.location.id));
     const away = dayShifts.filter(s => String(s.location_id) !== String(data.location.id));
+    const awayWork = away.filter(s => !isLeaveShift(s));     // scheduled at another store
+    const awayLeave = away.filter(isLeaveShift);             // approved time off booked at their home store
     const dayTotal = sumHours(dayShifts);
     const brkLine = (s) => (s.breaks && s.breaks.length)
       ? `<div class="shift-breaks">${s.breaks.map(b => `<span class="brk-chip" title="Break">☕ ${esc(fmtBreak(b))}</span>`).join('')}</div>` : '';
@@ -4112,12 +4114,20 @@ async function renderLocSchedule() {
       const dur = s.all_day ? 'all day' : `${fmtH(leaveHoursOf(s))}h${s.start_time ? ` · ${s.start_time}–${s.end_time}` : ''}`;
       return `<div class="leave-card ${m.chip}${canEdit ? ' editable' : ''}" data-shift="${s.id}" title="${esc(m.label)} — ${dur}">${m.icon} <b>${esc(m.label)}</b> <span class="leave-dur">${dur}</span></div>`;
     }).join('');
-    const awayCards = F.thisLocOnly ? '' : away.map(s => `<div class="shift-card away" title="Scheduled at ${esc(shortLoc(s.location_name))}">
+    const awayCards = F.thisLocOnly ? '' : awayWork.map(s => `<div class="shift-card away" title="Scheduled at ${esc(shortLoc(s.location_name))}">
         <div class="shift-time">${to12h(s.start_time)}–${to12h(s.end_time)}</div>
         <div class="shift-away-loc">@ ${esc(shortLoc(s.location_name))}</div>
       </div>`).join('');
+    // Approved time off is booked at the person's HOME store, but it means they're off
+    // everywhere — so show it on EVERY store they work at (always, even under "this location
+    // only"). Read-only here: it's edited from the home store's grid, so no data-shift.
+    const awayLeaveCards = awayLeave.map(s => {
+      const m = LEAVE_META[s.kind] || { label: s.kind, icon: '', chip: 'gray' };
+      const dur = s.all_day ? 'all day' : `${fmtH(leaveHoursOf(s))}h${s.start_time ? ` · ${s.start_time}–${s.end_time}` : ''}`;
+      return `<div class="leave-card ${m.chip} away-leave" title="${esc(m.label)} — ${dur} · time off (home: ${esc(shortLoc(s.location_name))})">${m.icon} <b>${esc(m.label)}</b> <span class="leave-dur">${dur}</span><span class="leave-awayloc">home: ${esc(shortLoc(s.location_name))}</span></div>`;
+    }).join('');
     const add = canEdit ? `<button class="shift-add" data-add="${st.id}" data-day="${day}" title="Add shift">+</button>` : '';
-    return `<td class="sched-cell${dayTotal > DAILY_MAX ? ' cell-over' : ''}">${hereCards}${leaveCards}${awayCards}${add}</td>`;
+    return `<td class="sched-cell${dayTotal > DAILY_MAX ? ' cell-over' : ''}">${hereCards}${leaveCards}${awayLeaveCards}${awayCards}${add}</td>`;
   };
   // Under each staff name: total scheduled hours (the week, or the day in Day view)
   // and the resulting pay (hours × their pay rate).
@@ -4158,10 +4168,13 @@ async function renderLocSchedule() {
   for (const s of data.staff) { const g = staffGroup(s); if (!seenG.has(g.name)) seenG.set(g.name, g.rank); }
   const positionsPresent = [...seenG.entries()].sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0])).map(e => e[0]);
   if (F.role && !positionsPresent.includes(F.role)) F.role = '';   // that group is no longer here
-  const hasLeaveHere = (st) => hereShifts(st).some(isLeaveShift);   // any leave (PTO / sick / unpaid) in view
+  // Any leave (PTO / sick / unpaid) in view — counting time off booked at ANY store the
+  // person works at, not just this one, so the Time-off filter surfaces them on every
+  // store's grid (their leave may be booked at their home store).
+  const hasLeaveInView = (st) => allShifts(st).some(isLeaveShift);
   let shownStaff = data.staff;
   if (F.role) shownStaff = shownStaff.filter(s => groupLabel(s) === F.role);     // filter by group
-  if (F.timeOff) shownStaff = shownStaff.filter(hasLeaveHere);                  // only staff on leave this view
+  if (F.timeOff) shownStaff = shownStaff.filter(hasLeaveInView);                // only staff on leave this view
   else if (F.scheduledOnly) shownStaff = shownStaff.filter(s => paidHere(s) > 0); // scheduled at this location
   // Order the shown staff by position group, then alphabetically by name (group
   // headers are inserted below).
@@ -4186,11 +4199,22 @@ async function renderLocSchedule() {
       const reqs = (reqData && reqData.requests) || [];
       const kindL = (k) => k === 'leave' ? '🚫 Unpaid Time Off' : k === 'vacation' ? '🏖 PTO' : '🤒 Sick Leave';
       const spanL = (r) => r.all_day ? (r.start_date === r.end_date ? fmtDay(r.start_date) : `${fmtDay(r.start_date)} – ${fmtDay(r.end_date)}`) : `${fmtDay(r.start_date)} · ${r.hours}h`;
-      const cards = reqs.map(r => `<div class="sto-req">
-        <div class="sto-req-main"><strong>${esc(r.user_name)}</strong> <span class="badge ${ROLE_CHIP[r.user_role] || 'gray'}">${esc(r.user_role)}</span>
+      // A request is reviewed at the requester's HOME store. When this grid is for another
+      // store the person also works at, the request still shows (so the manager knows they're
+      // asking off) but is read-only — approval authority mirrors the backend /decide rule:
+      // all-location leadership, or a manager of the request's home store.
+      const canActReq = (r) => roleScopeOf(S.user.role) === 'all' || String(S.user.location_id) === String(r.location_id);
+      const cards = reqs.map(r => {
+        const elsewhere = String(r.location_id) !== String(data.location.id);
+        const act = canActReq(r)
+          ? `<button class="btn sm" data-approve="${r.id}">Approve</button><button class="btn sm ghost danger" data-reject="${r.id}">Reject</button>`
+          : `<span class="sto-review-at" title="Reviewed by a manager of their home store">Reviewed at ${esc(shortLoc(r.location_name))}</span>`;
+        return `<div class="sto-req">
+        <div class="sto-req-main"><strong>${esc(r.user_name)}</strong> <span class="badge ${ROLE_CHIP[r.user_role] || 'gray'}">${esc(r.user_role)}</span>${elsewhere ? ` <span class="badge blue" title="Home store — where this request is reviewed">${esc(shortLoc(r.location_name))}</span>` : ''}
           <span class="sto-what">${kindL(r.kind)} · <strong>${spanL(r)}</strong></span>${r.reason ? ` <span class="sto-reason">📝 ${esc(r.reason)}</span>` : ''}</div>
-        <div class="sto-req-act"><button class="btn sm" data-approve="${r.id}">Approve</button><button class="btn sm ghost danger" data-reject="${r.id}">Reject</button></div>
-      </div>`).join('');
+        <div class="sto-req-act">${act}</div>
+      </div>`;
+      }).join('');
       timeOffPanel = `<div class="sched-timeoff"><div class="sto-h">⏳ Pending time-off requests <span class="badge ${reqs.length ? 'gold' : 'gray'}">${reqs.length}</span></div>
         ${reqs.length ? cards : '<p class="sub" style="color:var(--muted);margin:.2rem 0 0">No pending requests for this location.</p>'}</div>`;
     }
@@ -4690,6 +4714,22 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
   const reassign = !!opts.reassign && !roleMode;
   const showStaffPicker = roleMode || reassign;
   const staffList = (opts.staffList || []).slice().sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  // Approved time off (Paid Sick Leave / PTO / Unpaid Time Off) on THIS day makes a person
+  // unavailable — counting leave booked at any store they work at. The dropdown still lists
+  // everyone (the manager decides), but unavailable people are marked, and picking one shows
+  // a warning. Returns "🤒 Paid Sick Leave" etc. for the day, or '' when they're free.
+  const leaveNoteFor = (s) => {
+    const lv = ((s && s.shifts) || []).find(x => x.shift_date === dayIso && isLeaveShift(x));
+    if (!lv) return '';
+    const m = LEAVE_META[lv.kind] || { label: lv.kind, icon: '⚠' };
+    return `${m.icon} ${m.label}`;
+  };
+  const setStaffWarn = () => {
+    const el = $('s_staff_warn'); if (!el) return;
+    const note = (cur && cur.id) ? leaveNoteFor(cur) : '';
+    if (note) { el.innerHTML = `⚠ <b>${esc(cur.name)}</b> is on <b>${esc(note)}</b> this day — they're not available. Scheduling anyway overlaps their approved time off.`; el.hidden = false; }
+    else { el.hidden = true; el.innerHTML = ''; }
+  };
   let cur = staff || { id: null, name: '', shifts: [], hourly_rate: 0 };
   const chosen = new Set((shift && shift.jobs ? shift.jobs : []).map(j => String(j.id)));
   if (roleMode && opts.preselectJobNames && opts.preselectJobNames.length) {
@@ -4709,8 +4749,8 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
     <div class="err" id="mErr"></div>
     ${showStaffPicker ? `<div class="form-grid"><label style="grid-column:1/-1">Staff <span style="color:var(--muted);font-weight:400">(${roleMode ? 'pick who works this role' : 'reassign to a different person'})</span><select id="s_staff">
         ${roleMode ? '<option value="">— Pick a staff member —</option>' : ''}
-        ${staffList.map(s => `<option value="${s.id}"${reassign && String(s.id) === String(cur.id) ? ' selected' : ''}>${esc(s.name)}${s.job_title ? ` · ${esc(s.job_title)}` : (s.role ? ` · ${esc(roleLabel(s.role))}` : '')}</option>`).join('')}
-      </select></label></div>` : ''}
+        ${staffList.map(s => { const lv = leaveNoteFor(s); return `<option value="${s.id}"${reassign && String(s.id) === String(cur.id) ? ' selected' : ''}>${esc(s.name)}${s.job_title ? ` · ${esc(s.job_title)}` : (s.role ? ` · ${esc(roleLabel(s.role))}` : '')}${lv ? ` — ⚠ ${esc(lv)} · not available` : ''}</option>`; }).join('')}
+      </select><div id="s_staff_warn" class="sched-unavail-warn" hidden></div></label></div>` : ''}
     <div class="form-grid"><label style="grid-column:1/-1">Type<select id="s_kind">
         <option value="work">Work Shift</option>
         <option value="sick">🤒 Paid Sick Leave</option>
@@ -4852,11 +4892,12 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
   $('addBrk').onclick = () => addBreakRow();
   $('s_start').oninput = recompute; $('s_end').oninput = recompute;
   recompute();
+  setStaffWarn();   // reassign mode may open pre-selected to someone already on leave that day
 
   // Role mode: picking a staff member rebinds the overtime check to that person's shifts.
   if (showStaffPicker && $('s_staff')) $('s_staff').onchange = (e) => {
     cur = staffList.find(s => String(s.id) === String(e.target.value)) || { id: null, name: '', shifts: [], hourly_rate: 0 };
-    refreshOthers(); recompute();
+    refreshOthers(); recompute(); setStaffWarn();
   };
 
   $('mOk').onclick = async () => {

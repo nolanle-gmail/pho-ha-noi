@@ -191,9 +191,20 @@ router.get('/leave-requests', svcKeyOrJwt, (req, res) => {
   // filter, which is scoped to the location being viewed).
   const wantLoc = parseInt(req.query.location_id, 10) || 0;
   const scopeLoc = all ? (wantLoc || 0) : u.location_id;
+  // The Schedule tab's Time-off panel passes works_at=1 so a manager building a week at a
+  // store sees requests from everyone who WORKS there (home store OR an also-works link),
+  // not only staff whose HOME store is this one. A person's approved leave already lands on
+  // this grid (shifts are pulled across all their locations); this makes the still-pending
+  // ones visible too. Approval authority is unchanged (see /decide): a manager can act only
+  // on requests for a location they manage — cross-location ones render read-only.
+  const worksAt = req.query.works_at === '1' || req.query.works_at === 'true';
+  const locPred = '(lr.location_id=? OR EXISTS (SELECT 1 FROM staff_locations sl WHERE sl.user_id=lr.user_id AND sl.location_id=?))';
   const where = [], args = [];
   if (status !== 'all') { where.push('lr.status=?'); args.push(status); }
-  if (scopeLoc) { where.push('lr.location_id=?'); args.push(scopeLoc); }
+  if (scopeLoc) {
+    if (worksAt) { where.push(locPred); args.push(scopeLoc, scopeLoc); }
+    else { where.push('lr.location_id=?'); args.push(scopeLoc); }
+  }
   const sql = `SELECT lr.*, u.name AS user_name, u.role AS user_role, l.name AS location_name, d.name AS decided_by_name
     FROM leave_requests lr JOIN users u ON u.id=lr.user_id
     LEFT JOIN locations l ON l.id=lr.location_id LEFT JOIN users d ON d.id=lr.decided_by
@@ -201,7 +212,9 @@ router.get('/leave-requests', svcKeyOrJwt, (req, res) => {
     ORDER BY CASE lr.status WHEN 'pending' THEN 0 ELSE 1 END, lr.created_at DESC LIMIT 300`;
   const requests = db.prepare(sql).all(...args);
   const pending_count = scopeLoc
-    ? db.prepare(`SELECT COUNT(*) c FROM leave_requests WHERE status='pending' AND location_id=?`).get(scopeLoc).c
+    ? (worksAt
+        ? db.prepare(`SELECT COUNT(*) c FROM leave_requests lr WHERE lr.status='pending' AND ${locPred}`).get(scopeLoc, scopeLoc).c
+        : db.prepare(`SELECT COUNT(*) c FROM leave_requests WHERE status='pending' AND location_id=?`).get(scopeLoc).c)
     : db.prepare(`SELECT COUNT(*) c FROM leave_requests WHERE status='pending'`).get().c;
   res.json({ requests, pending_count, scope: scopeLoc ? 'location' : 'all' });
 });

@@ -249,6 +249,13 @@ td.sched-name { font-size: .86rem; }
 .leave-card.editable { cursor: pointer; }
 .leave-card.editable:hover { filter: brightness(.97); box-shadow: 0 0 0 2px rgba(0,0,0,.05); }
 .leave-card .leave-dur { font-weight: 400; opacity: .85; }
+/* Time off booked at the person's HOME store, shown on another store they work at: read-only
+   (dashed, slightly faded) so it reads as "off — reviewed elsewhere", not an editable entry. */
+.leave-card.away-leave { border-style: dashed; opacity: .9; cursor: default; }
+.leave-card .leave-awayloc { width: 100%; font-size: .68rem; font-weight: 400; opacity: .75; }
+.sto-review-at { font-size: .78rem; color: var(--muted); font-style: italic; white-space: nowrap; }
+/* Shift modal: warning when the picked staffer is on approved time off that day */
+.sched-unavail-warn { margin-top: .4rem; padding: .4rem .55rem; border-radius: 8px; font-size: .8rem; line-height: 1.35; background: #fbeed3; border: 1px solid #e6c98a; color: #8a5a12; }
 .leave-card.low { background: #fdecec; border-color: #f0c4c4; color: #9a2d2d; }
 .leave-card.blue { background: #e9f0fc; border-color: #c3d6f4; color: #1b4fa0; }
 .leave-card.gold { background: #fbeed3; border-color: #e6c98a; color: #8a5a12; }
