@@ -33,6 +33,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
@@ -50,7 +51,13 @@ jobs:
       - name: Build debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          # Maven Central occasionally returns 429 (rate limit) mid-download; retry a few times.
+          n=0
+          until [ $n -ge 3 ]; do
+            ./gradlew assembleDebug --no-daemon && break
+            n=$((n+1)); echo "Gradle build attempt $n failed — retrying in 30s…"; sleep 30
+          done
+          [ $n -lt 3 ]
         working-directory: mobile/android
 
       - name: Upload APK
