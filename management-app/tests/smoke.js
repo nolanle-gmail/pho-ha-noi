@@ -403,6 +403,24 @@ const check = (name, ok, detail = '') => {
     const wk5 = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}`, { headers: H(mgr.token) }));
     const longShift = (wk5.staff.find(s => s.id === schedStaff.id) || {}).shifts.find(s => s.id === longRes.id);
     check('over-10h day allows more than 2 breaks', !!longShift && longShift.breaks.length === 4, 'count=' + (longShift && longShift.breaks.length));
+    // Split shift whose pieces are each < 3.5h but the DAY totals 6h+ → breaks unlock (2026-12-11).
+    // John-Doe case: 3h morning + 3h afternoon = 6h → a break on each (eligibility is save-time, so
+    // the second shift's break sticks once the day is already 6h, and re-saving the first adds its own).
+    const amRes = await j(await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(mgr.token),
+      body: JSON.stringify({ user_id: schedStaff.id, location_id: loc1, shift_date: wk.days[3], start_time: '09:00', end_time: '12:00' }) }));
+    const pmRes = await j(await fetch(base + '/api/schedule/shifts', { method: 'POST', headers: H(mgr.token),
+      body: JSON.stringify({ user_id: schedStaff.id, location_id: loc1, shift_date: wk.days[3], start_time: '13:00', end_time: '16:00', breaks: [{ start_time: '14:00' }] }) }));
+    let wkSplit = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}`, { headers: H(mgr.token) }));
+    const findShift = (w, id) => (w.staff.find(s => s.id === schedStaff.id) || {}).shifts.find(s => s.id === id);
+    check('6h split day: break unlocks on a <3.5h shift', (findShift(wkSplit, pmRes.id) || {}).breaks?.length === 1, 'pm breaks=' + (findShift(wkSplit, pmRes.id) || {}).breaks?.length);
+    await fetch(base + `/api/schedule/shifts/${amRes.id}`, { method: 'PUT', headers: H(mgr.token), body: JSON.stringify({ breaks: [{ start_time: '10:00' }] }) });
+    wkSplit = await j(await fetch(base + `/api/schedule/week?location_id=${loc1}`, { headers: H(mgr.token) }));
+    check('6h split day: both shifts can hold a break (2/day)',
+      (findShift(wkSplit, amRes.id) || {}).breaks?.length === 1 && (findShift(wkSplit, pmRes.id) || {}).breaks?.length === 1,
+      `am=${(findShift(wkSplit, amRes.id) || {}).breaks?.length} pm=${(findShift(wkSplit, pmRes.id) || {}).breaks?.length}`);
+    // Clean up the split-day shifts so they don't skew later weekly totals.
+    await fetch(base + `/api/schedule/shifts/${amRes.id}`, { method: 'DELETE', headers: H(mgr.token) });
+    await fetch(base + `/api/schedule/shifts/${pmRes.id}`, { method: 'DELETE', headers: H(mgr.token) });
     r = await fetch(base + `/api/schedule/shifts/${shiftRes.id}`, { method: 'PUT', headers: H(mgr.token), body: JSON.stringify({ start_time: '08:00', job_ids: [jobIds[0]] }) });
     check('manager updates shift', r.status === 200, await r.text());
     // Per-shift colour override — saves, returns on the grid, and an invalid value falls back to default.

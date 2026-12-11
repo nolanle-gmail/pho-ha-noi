@@ -2905,7 +2905,13 @@ seven days):
 - Click **+** on a day → set start/end, pick one or more **jobs** — the picker lists
   **roles only** (just the job name under its department); day-tasks are assigned on the
   **Day Tasks** board, not here — add paid **breaks** (10 min each; unlocked once a shift
-  is ≥ 3.5 h; max 2/day unless the day tops 10 h).
+  is ≥ 3.5 h, **or the person's whole-day worked total is ≥ 6 h** so split shifts whose pieces
+  are each under 3.5 h still earn breaks — e.g. 3 h morning + 3 h afternoon = 6 h gets a break
+  on each; max 2/day unless the day tops 10 h). **(2026-12-11)** Eligibility is evaluated
+  **per shift at save time** against the day's total so far, so for a split day the manager adds
+  both pieces first, then the break unlocks on each (or re-saves the first once the second
+  brings the day to 6 h). Both the modal's **＋ Add break** gate (`public/app.js`) and the
+  backend `setShiftBreaks` (`routes/schedule.js`, `DAY_BREAK_HOURS = 6`) apply the rule.
 - A day can hold multiple work periods (e.g. 8–12 and 12–16), each with its own
   break.
 - Soft limits: **8 h/day** and **40 h/week** turn the cell red ⚠ and block the save

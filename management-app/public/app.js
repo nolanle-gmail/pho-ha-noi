@@ -3990,13 +3990,16 @@ const roleOrderIndex = (label) => {
   return i === -1 ? 999 : i;
 };
 const shiftWorkedHours = (s) => isLeaveShift(s) ? 0 : shiftHours(s.start_time, s.end_time);
-// Break rules: 10 min each; allowed once the shift is at least 3.5h (then as many
-// as the manager needs, each within the shift).
+// Break rules: 10 min each. A break is allowed when the SHIFT is at least 3.5h, OR the
+// person's whole-day worked total is 6h+ (so split shifts whose pieces are each under 3.5h
+// — e.g. 3h morning + 3h afternoon = 6h — still earn breaks). Then as many as the manager
+// needs within the shift, capped per day (DAY_BREAK_CAP) unless the day tops 10h.
 const BREAK_MIN = 10;
 const MIN_BREAK_HOURS = 3.5;
+const DAY_BREAK_HOURS = 6;    // …or the whole day totals at least this many worked hours
 const DAY_BREAK_CAP = 2;      // max breaks per day…
 const LONG_DAY_HOURS = 10;    // …unless the day totals more than this many worked hours
-const breaksAllowed = (hours) => hours >= MIN_BREAK_HOURS;
+const breaksAllowed = (shiftH, dayH = 0) => shiftH >= MIN_BREAK_HOURS || dayH >= DAY_BREAK_HOURS;
 const addMinutes = (t, m) => { if (!t) return ''; const [h, mm] = t.split(':').map(Number); let x = (h * 60 + mm + m) % 1440; if (x < 0) x += 1440; return `${String(Math.floor(x / 60)).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}`; };
 const sumHours = (shifts) => shifts.reduce((t, s) => t + shiftWorkedHours(s), 0);
 // Paid leave (sick / vacation / on-leave) hours — counted toward pay, not worked hours.
@@ -4867,10 +4870,10 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
     const dayCap = dayHours > LONG_DAY_HOURS ? Infinity : DAY_BREAK_CAP;
     const count = host.querySelectorAll('[data-brk]').length;
     const totalDay = otherDayBreaks + count;
-    const gateOk = hrs >= MIN_BREAK_HOURS;
+    const gateOk = hrs >= MIN_BREAK_HOURS || dayHours >= DAY_BREAK_HOURS;
     $('addBrk').disabled = !gateOk || totalDay >= dayCap;
     $('brkHint').textContent = !gateOk
-      ? 'A break can be added once the shift is at least 3.5 hours.'
+      ? `A break unlocks once the shift is at least ${MIN_BREAK_HOURS}h — or the day totals ${DAY_BREAK_HOURS}h+ across shifts (e.g. two short shifts).`
       : dayCap === Infinity
         ? `${totalDay} break${totalDay === 1 ? '' : 's'} today (10 min each) — over 10h/day, no limit.`
         : `${totalDay}/${DAY_BREAK_CAP} breaks today${otherDayBreaks ? ` (${otherDayBreaks} on another shift)` : ''} — max ${DAY_BREAK_CAP}/day unless over 10h.`;
@@ -4923,7 +4926,7 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
     const hrsSave = shiftHours(s0, s1);
     const otherDayBreaksSave = otherDay.reduce((n, s) => n + (s.breaks ? s.breaks.length : 0), 0);
     const dayCapSave = (sumHours(otherDay) + hrsSave) > LONG_DAY_HOURS ? Infinity : Math.max(0, DAY_BREAK_CAP - otherDayBreaksSave);
-    let breaks = breaksAllowed(hrsSave) ? collectBreaks().slice(0, dayCapSave) : [];
+    let breaks = breaksAllowed(hrsSave, sumHours(otherDay) + hrsSave) ? collectBreaks().slice(0, dayCapSave) : [];
     // Each 10-min break must fit inside the shift.
     const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
     if (s0 && s1) {

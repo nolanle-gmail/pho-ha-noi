@@ -864,12 +864,14 @@ function setShiftJobs(shiftId, jobIds) {
   const valid = db.prepare(`SELECT id FROM jobs WHERE id=?`);
   for (const jid of jobIds) if (valid.get(jid)) ins.run(shiftId, jid);
 }
-// Replace a shift's breaks. Rules: 10 min each (end auto-computed from start);
-// only within the shift; a break needs the shift to be 3.5h+; and a staff member
-// gets at most 2 breaks per DAY (across all their shifts that day) unless the day
-// totals more than 10 hours worked, in which case there's no per-day limit.
+// Replace a shift's breaks. Rules: 10 min each (end auto-computed from start); only within
+// the shift; a break is allowed when the SHIFT is 3.5h+, OR the person's whole-day worked
+// total is 6h+ (so split shifts whose pieces are each under 3.5h — e.g. 3h + 3h = 6h — still
+// earn breaks); and a staff member gets at most 2 breaks per DAY (across all their shifts that
+// day) unless the day totals more than 10 hours worked, in which case there's no per-day limit.
 const BREAK_MIN = 10;
 const MIN_BREAK_HOURS = 3.5;
+const DAY_BREAK_HOURS = 6;
 const DAY_BREAK_CAP = 2;
 const LONG_DAY_HOURS = 10;
 const MAX_SHIFT_BREAKS = 24; // sanity ceiling
@@ -885,7 +887,6 @@ function setShiftBreaks(shiftId, userId, shiftDate, breaks, shiftStart, shiftEnd
   if (!Array.isArray(breaks) || !valid(shiftStart) || !valid(shiftEnd)) return;
   const st = toMin(shiftStart); let en = toMin(shiftEnd); if (en <= st) en += 1440;
   const thisH = (en - st) / 60;
-  if (thisH < MIN_BREAK_HOURS) return;                       // per-shift gate
   // Day totals from the person's OTHER shifts that day (this shift's breaks were just cleared).
   const others = db.prepare(`SELECT s.start_time, s.end_time,
       (SELECT COUNT(*) FROM shift_breaks b WHERE b.shift_id=s.id) AS bc
@@ -893,6 +894,9 @@ function setShiftBreaks(shiftId, userId, shiftDate, breaks, shiftStart, shiftEnd
   let otherH = 0, otherBreaks = 0;
   for (const o of others) { if (valid(o.start_time) && valid(o.end_time)) otherH += spanHours(o.start_time, o.end_time); otherBreaks += o.bc; }
   const dayHours = otherH + thisH;
+  // Eligibility: a long-enough single shift (3.5h+), OR a long-enough DAY total (6h+) — the
+  // latter covers split shifts whose pieces are each under 3.5h (e.g. 3h + 3h = 6h).
+  if (thisH < MIN_BREAK_HOURS && dayHours < DAY_BREAK_HOURS) return;
   const dayAllowed = dayHours > LONG_DAY_HOURS ? MAX_SHIFT_BREAKS : Math.max(0, DAY_BREAK_CAP - otherBreaks);
   if (dayAllowed <= 0) return;
   const ins = db.prepare(`INSERT INTO shift_breaks (shift_id, start_time, end_time, label) VALUES (?,?,?,?)`);
