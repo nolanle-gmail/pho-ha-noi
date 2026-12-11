@@ -36,6 +36,11 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The action's default "tools platform-tools" tries to install the obsolete
+          # `tools` package, which no longer exists and fails. Install the platform
+          # Capacitor targets (compileSdk 37) instead; Gradle auto-downloads build-tools.
+          packages: 'platform-tools platforms;android-37'
 
       - name: Install dependencies
         run: npm ci
