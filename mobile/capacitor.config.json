@@ -1,0 +1,12 @@
+{
+  "appId": "com.phohanoi.staff",
+  "appName": "PHN Staff",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "allowNavigation": [
+      "pho-ha-noi-waitlist.fly.dev",
+      "pho-ha-noi-management.fly.dev"
+    ]
+  }
+}

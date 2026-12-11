@@ -1,0 +1,5 @@
+# The Gradle wrapper + any shell scripts must be LF so they run on the Linux CI runner.
+# (Windows checkouts would otherwise store CRLF and break `./gradlew` on ubuntu-latest.)
+gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf

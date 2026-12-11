@@ -1,0 +1,17 @@
+{
+  "name": "phn-staff-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PHN Staff — native shell (Capacitor) wrapping the Pho Ha Noi staff + management web apps",
+  "scripts": {
+    "sync": "cap sync",
+    "open:android": "cap open android",
+    "run:android": "cap run android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/cli": "^9.1.1",
+    "@capacitor/core": "^9.1.1"
+  }
+}
