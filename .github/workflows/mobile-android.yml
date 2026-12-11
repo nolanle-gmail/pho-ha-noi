@@ -38,14 +38,8 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           # Default "tools platform-tools" installs the obsolete `tools` package, which no
-          # longer exists and fails. Install only the stable platform-tools here; the
-          # Capacitor-targeted platform (API 37) is a preview SDK and is handled below.
-          packages: 'platform-tools'
-
-      - name: Install Android 37 platform (accept preview license)
-        run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-37"
+          # longer exists. Install platform-tools + the platform Capacitor 7 targets (API 35).
+          packages: 'platform-tools platforms;android-35'
 
       - name: Install dependencies
         run: npm ci
