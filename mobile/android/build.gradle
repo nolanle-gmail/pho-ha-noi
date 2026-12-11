@@ -4,6 +4,9 @@ buildscript {
     
     repositories {
         google()
+        // GitHub-hosted runners frequently get 429 (rate-limited) from Maven Central's
+        // main host; Google's full mirror isn't throttled. Try it first, keep Central as fallback.
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
     }
     dependencies {
@@ -20,6 +23,9 @@ apply from: "variables.gradle"
 allprojects {
     repositories {
         google()
+        // GitHub-hosted runners frequently get 429 (rate-limited) from Maven Central's
+        // main host; Google's full mirror isn't throttled. Try it first, keep Central as fallback.
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
     }
 }
