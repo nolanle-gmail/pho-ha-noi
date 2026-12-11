@@ -4315,6 +4315,42 @@ async function renderLocSchedule() {
       </tr>`;
   }).join('');
 
+  // Time off belongs to no job-role, so the By-role transpose above (work shifts only) would
+  // hide it. Collect every leave entry — PTO / Paid Sick Leave / Unpaid Time Off, whether booked
+  // here or at the person's home store — into one "🏖 Time Off" row so a manager building the
+  // week by role still sees who's unavailable each day.
+  const leaveRoleCard = (item) => {
+    const s = item.s;
+    const m = LEAVE_META[s.kind] || { label: s.kind, icon: '', chip: 'gray' };
+    const away = String(s.location_id) !== String(data.location.id);
+    const dur = s.all_day ? 'all day' : `${fmtH(leaveHoursOf(s))}h${s.start_time ? ` · ${s.start_time}–${s.end_time}` : ''}`;
+    const editable = canEdit && !away;   // away leave is edited from the home store, not here
+    return `<div class="leave-card role-card ${m.chip}${away ? ' away-leave' : ''}${editable ? ' editable' : ''}"${editable ? ` data-shift="${s.id}"` : ''} data-sname="${esc((item.name || '').toLowerCase())}" data-h="0" data-pay="0" title="${esc(item.name)} — ${esc(m.label)} · ${dur}${away ? ` (home: ${esc(shortLoc(s.location_name))})` : ''}">
+        <div class="shift-jobs shift-staffname">${esc(item.name)}</div>
+        <div class="leave-dur">${m.icon} ${esc(m.label)} · ${dur}</div>${away ? `<span class="leave-awayloc">home: ${esc(shortLoc(s.location_name))}</span>` : ''}
+      </div>`;
+  };
+  const leaveItems = [];
+  for (const st of data.staff) {
+    for (const s of st.shifts) {
+      if (!isLeaveShift(s)) continue;
+      if (dayMode && s.shift_date !== S.schedDay) continue;
+      leaveItems.push({ s, name: st.name });
+    }
+  }
+  const leaveRow = leaveItems.length ? (() => {
+    const n = leaveItems.length;
+    const dayCell = (d) => {
+      const ds = leaveItems.filter(it => it.s.shift_date === d).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      const head = ds.length ? `<div class="role-cell-count" title="${ds.length} off this day">${ds.length} off</div>` : '';
+      return `<td class="sched-cell role-day-cell">${head}${ds.map(leaveRoleCard).join('')}</td>`;
+    };
+    return `<tr data-rrow="1" class="role-row-timeoff">
+        <td class="sched-name sched-role-name"><div class="sched-name-row"><strong>🏖 Time Off</strong> <span class="badge gold timeoff-count">${n} off</span></div><div class="sched-role-sub">PTO · Sick · Unpaid</div></td>
+        ${viewDays.map(dayCell).join('')}
+      </tr>`;
+  })() : '';
+
   $('locBody').innerHTML = `
     <div class="sched-sticky-top">
     <div class="row-between sched-head">
@@ -4359,7 +4395,7 @@ async function renderLocSchedule() {
       ${viewDays.map((d) => `<th class="${d === (data.today || todayIso()) ? 'is-today' : ''}">${WD[(new Date(d + 'T00:00:00').getDay() + 6) % 7]}<div class="sched-date">${fmtDay(d)}</div></th>`).join('')}
     </tr></thead><tbody>
       ${byRole
-        ? roleRows
+        ? (leaveRow + roleRows)
         : (shownStaff.length ? staffRows : `<tr><td colspan="${colspan}" class="empty">${data.staff.length ? 'No staff match the current filters. <button class="btn sm ghost" id="fClear2">Clear filters</button>' : 'No staff assigned to this location. Add or assign staff in the Staff section first.'}</td></tr>`)}
     </tbody></table></div>
     <p class="sub" style="color:var(--muted);margin-top:.6rem;font-size:.8rem">Complexity: <span class="badge ok">low</span> <span class="badge blue">medium</span> <span class="badge low">high</span>. Limits: <strong>${DAILY_MAX}h/day</strong>, <strong>${WEEKLY_MAX}h/week</strong> — over-limit shifts are flagged ⚠ (approve an exception when editing). Click a shift to edit; use + to add.</p>`;
@@ -4420,8 +4456,9 @@ async function renderLocSchedule() {
     const q = (($('fName') && $('fName').value) || '').trim().toLowerCase();
     F.name = q; saveName();
     const body = $('locBody'); if (!body) return;
-    let rolesShown = 0, totalH = 0;
+    let rolesShown = 0, totalH = 0, timeoffShown = 0;
     body.querySelectorAll('.sched-table tbody tr[data-rrow]').forEach(tr => {
+      const isTimeoff = tr.classList.contains('role-row-timeoff');
       let rowVisible = 0, rowH = 0, rowPay = 0;
       tr.querySelectorAll('.role-day-cell').forEach(cell => {
         let cellVisible = 0, cellH = 0;
@@ -4432,10 +4469,19 @@ async function renderLocSchedule() {
         });
         rowVisible += cellVisible; rowH += cellH;
         const head = cell.querySelector('.role-cell-count');
-        if (head) { head.style.display = cellVisible ? '' : 'none'; if (cellVisible) head.textContent = `${cellVisible} · ${fmtH(cellH)}h`; }
+        if (head) { head.style.display = cellVisible ? '' : 'none'; if (cellVisible) head.textContent = isTimeoff ? `${cellVisible} off` : `${cellVisible} · ${fmtH(cellH)}h`; }
       });
       const hideRow = !!q && rowVisible === 0;
       tr.style.display = hideRow ? 'none' : '';
+      // The Time Off row isn't a job-role: it never counts toward "roles staffed" or the hour
+      // total, and keeps its own "N off" badge instead of the "N shifts / hrs" rewrite.
+      if (isTimeoff) {
+        timeoffShown = rowVisible;
+        tr.classList.toggle('role-row-empty', rowVisible === 0);
+        const tb = tr.querySelector('.timeoff-count');
+        if (tb) tb.textContent = `${rowVisible} off`;
+        return;
+      }
       if (!hideRow) { if (rowVisible) { rolesShown++; totalH += rowH; } }
       tr.classList.toggle('role-row-empty', rowVisible === 0);
       const badge = tr.querySelector('.role-shift-count');
@@ -4446,7 +4492,7 @@ async function renderLocSchedule() {
     const rs = $('schRolesShown'); if (rs) rs.textContent = rolesShown;
     const rh = $('schRoleHrs'); if (rh) rh.textContent = `${totalH.toFixed(2)} hrs`;
     let note = $('schNameEmpty');
-    if (q && rolesShown === 0) {
+    if (q && rolesShown === 0 && timeoffShown === 0) {
       if (!note) { const tb = body.querySelector('.sched-table tbody'); if (tb) { const trn = document.createElement('tr'); trn.id = 'schNameEmpty'; trn.innerHTML = `<td colspan="${colspan}" class="empty">No one named “${esc(q)}” is scheduled this ${dayMode ? 'day' : 'week'}.</td>`; tb.appendChild(trn); } }
       else note.querySelector('td').innerHTML = `No one named “${esc(q)}” is scheduled this ${dayMode ? 'day' : 'week'}.`;
     } else if (note) note.remove();

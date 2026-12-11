@@ -2955,6 +2955,15 @@ seven days):
   (`phn_sched_filters.by`). Front-end only — it reads the same `/schedule/week` data, grouping the
   existing `shifts` + `shift_jobs` by job-label in the browser (`SCHED_ROLE_ORDER` / `roleOrderIndex`
   in `public/app.js`).
+  - **🏖 Time Off row (2026-12-11).** Time off belongs to no job-role, so the transpose (work shifts
+    only) used to hide it — a person on leave simply vanished from the By-role grid. Now a dedicated
+    **"🏖 Time Off"** row sits at the **top** of the By-role table, collecting every leave entry — **PTO,
+    Paid Sick Leave, Unpaid Time Off**, whether booked here or at the person's home store — as a card per
+    person per day (**name · type · duration**, a muted "home: <store>" hint for away leave). The row
+    header shows a **"N off"** count and a **PTO · Sick · Unpaid** subtitle; the per-day cell shows **"N
+    off"**. Here-leave cards open the editor on click (away leave is read-only, edited from the home
+    store). The **🔎 Search name** box filters this row too, and it is **not** counted toward "roles
+    staffed" or the hours total. Still front-end only (`leaveRoleCard` / `leaveRow` in `public/app.js`).
 - **Search by name in By role (2026-12-04).** The same **🔎 Search name** box from the By-staff view now
   also sits in **By role**. As the manager types, it filters the grid to **one staff member across every
   role**: non-matching shift cards hide, any role row with no match drops out, and each remaining role's

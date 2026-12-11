@@ -271,6 +271,13 @@ td.sched-name { font-size: .86rem; }
 .sched-table.by-role .role-card { cursor: default; }
 .sched-table.by-role .role-card.editable { cursor: pointer; }
 .sched-table.by-role tr.role-row-empty .sched-role-name strong { color: var(--muted); font-weight: 600; }
+/* By-role "🏖 Time Off" row — leave entries (no job-role) collected into one row. */
+.sched-role-sub { font-size: .7rem; color: var(--muted); margin-top: .15rem; }
+.sched-table.by-role tr.role-row-timeoff { background: rgba(230, 201, 138, .16); }
+.sched-table.by-role tr.role-row-timeoff .sched-role-name strong { color: #8a5a12; }
+.sched-table.by-role .leave-card.role-card { flex-direction: column; align-items: flex-start; gap: .12rem; }
+.sched-table.by-role .leave-card .shift-staffname { font-size: .78rem; }
+.sched-table.by-role .leave-card .leave-dur { font-weight: 400; opacity: .9; }
 .sched-name-total.role-empty { color: var(--muted); font-weight: 600; font-style: italic; }
 .jchip { display: inline-block; font-size: .68rem; padding: .05rem .35rem; border-radius: 6px; font-weight: 700; border: 1px solid transparent; }
 .jchip.ok { background: #e6f4ea; color: #1e7e34; } .jchip.blue { background: #e7eefc; color: #2b5bd7; }
