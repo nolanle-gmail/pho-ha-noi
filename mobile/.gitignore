@@ -7,14 +7,28 @@ npm-debug.log*
 android/app/src/main/assets/public/
 android/app/src/main/assets/capacitor.config.json
 android/app/src/main/assets/capacitor.plugins.json
-ios/App/App/public/
-ios/App/App/capacitor.config.json
-ios/App/App/capacitor.plugins.json
+
+# The iOS native project is generated fresh on the macOS CI runner
+# (`npx cap add ios`) on every build, so it is not committed.
+ios/
 
 # Build output
 *.apk
 *.aab
+*.ipa
 .gradle/
 android/app/build/
 android/build/
 android/.gradle/
+build/
+
+# Fastlane: never commit the API key or generated reports/profiles
+fastlane/AuthKey.p8
+fastlane/report.xml
+fastlane/README.md
+fastlane/test_output/
+*.mobileprovision
+*.p8
+*.p12
+*.cer
+*.certSigningRequest

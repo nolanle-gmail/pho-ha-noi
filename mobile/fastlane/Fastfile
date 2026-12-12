@@ -1,0 +1,85 @@
+# PHN Staff — iOS build & TestFlight upload.
+#
+# Runs on a cloud macOS runner (see .github/workflows/mobile-ios.yml). Authenticates
+# to Apple with an App Store Connect API key (no Apple ID password, no stored certs),
+# lets Xcode create/download the signing cert + provisioning profile automatically
+# (-allowProvisioningUpdates), archives the app, and ships it to TestFlight.
+#
+# Required env (provided by the workflow from GitHub repo secrets):
+#   ASC_KEY_ID        App Store Connect API key — Key ID
+#   ASC_ISSUER_ID     App Store Connect API key — Issuer ID
+#   ASC_KEY_PATH      path to the decoded AuthKey .p8 file
+#   APPLE_TEAM_ID     10-char Apple Developer Team ID
+#   GITHUB_RUN_NUMBER used as the (ever-increasing) build number
+
+require "shellwords"
+
+default_platform(:ios)
+
+APP_ID    = "com.phohanoi.staff"
+WORKSPACE = "ios/App/App.xcworkspace"
+PROJECT   = "ios/App/App.xcodeproj"
+SCHEME    = "App"
+
+platform :ios do
+  desc "Build PHN Staff and upload it to TestFlight"
+  lane :beta do
+    api_key = app_store_connect_api_key(
+      key_id:       ENV.fetch("ASC_KEY_ID"),
+      issuer_id:    ENV.fetch("ASC_ISSUER_ID"),
+      key_filepath: ENV.fetch("ASC_KEY_PATH"),
+      duration:     1200,
+      in_house:     false
+    )
+
+    # Register the App ID + create the App Store Connect app record if they don't exist yet.
+    # Idempotent in spirit: on later runs it already exists, so we swallow the "exists" error.
+    begin
+      produce(
+        app_identifier: APP_ID,
+        app_name:       "PHN Staff",
+        language:       "en-US",
+        skip_itc:       false,
+        skip_devcenter: false
+      )
+    rescue => e
+      UI.important("produce: app/bundle likely already exists — continuing. (#{e.message})")
+    end
+
+    build_num = ENV["GITHUB_RUN_NUMBER"] || Time.now.to_i.to_s
+    team_id   = ENV.fetch("APPLE_TEAM_ID")
+    key_path  = File.expand_path(ENV.fetch("ASC_KEY_PATH"))
+
+    # Pass the API key through to xcodebuild so -allowProvisioningUpdates can talk to Apple
+    # non-interactively, and pin the team + build number.
+    signing_args = [
+      "-allowProvisioningUpdates",
+      "-authenticationKeyPath #{key_path.shellescape}",
+      "-authenticationKeyID #{ENV.fetch('ASC_KEY_ID')}",
+      "-authenticationKeyIssuerID #{ENV.fetch('ASC_ISSUER_ID')}",
+      "DEVELOPMENT_TEAM=#{team_id}",
+      "CURRENT_PROJECT_VERSION=#{build_num}"
+    ].join(" ")
+
+    build_app(
+      workspace:      WORKSPACE,
+      scheme:         SCHEME,
+      configuration:  "Release",
+      export_method:  "app-store",
+      xcargs:         signing_args,
+      export_options: {
+        signingStyle: "automatic",
+        teamID:       team_id
+      },
+      output_directory: "build",
+      output_name:      "PHN-Staff.ipa",
+      clean:            true
+    )
+
+    upload_to_testflight(
+      api_key:                            api_key,
+      skip_waiting_for_build_processing:  true,
+      skip_submission:                    true
+    )
+  end
+end

@@ -1,0 +1,63 @@
+name: Build iOS (PHN Staff → TestFlight)
+
+# Builds the PHN Staff iOS app on a cloud macOS runner and uploads it to TestFlight.
+#
+# Manual trigger only (workflow_dispatch): macOS runner minutes are billed ~10x Linux,
+# so we don't build iOS on every push the way the Android debug APK does.
+#
+# Requires four GitHub repo secrets (Settings → Secrets and variables → Actions):
+#   ASC_KEY_ID       App Store Connect API key — Key ID
+#   ASC_ISSUER_ID    App Store Connect API key — Issuer ID
+#   ASC_KEY_P8_B64   base64 of the AuthKey_XXXX.p8 file (single line)
+#   APPLE_TEAM_ID    10-char Apple Developer Team ID
+# None of these are ever committed; the .p8 is decoded to a temp file at build time.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ios:
+    name: TestFlight build
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Add iOS platform + sync web assets
+        run: |
+          npx cap add ios
+          npx cap sync ios
+
+      - name: Write App Store Connect API key
+        run: |
+          mkdir -p fastlane
+          printf '%s' "$ASC_KEY_P8_B64" | base64 --decode > fastlane/AuthKey.p8
+        env:
+          ASC_KEY_P8_B64: ${{ secrets.ASC_KEY_P8_B64 }}
+
+      - name: Build & upload to TestFlight
+        run: fastlane beta
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_PATH: fastlane/AuthKey.p8
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          FASTLANE_SKIP_UPDATE_CHECK: '1'
+          FASTLANE_HIDE_CHANGELOG: '1'
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
+
+      - name: Clean up API key
+        if: always()
+        run: rm -f fastlane/AuthKey.p8

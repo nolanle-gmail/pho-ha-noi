@@ -1,0 +1,4 @@
+app_identifier("com.phohanoi.staff")
+# Apple ID / team are supplied at build time via the App Store Connect API key
+# (ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_PATH) and APPLE_TEAM_ID — see fastlane/Fastfile
+# and .github/workflows/mobile-ios.yml. Nothing secret lives in this repo.
