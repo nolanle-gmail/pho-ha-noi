@@ -1,18 +1,28 @@
 # PHN Staff — iOS build & TestFlight upload.
 #
-# Runs on a cloud macOS runner (see .github/workflows/mobile-ios.yml). Authenticates
-# to Apple with an App Store Connect API key (no Apple ID password, no stored certs),
-# lets Xcode create/download the signing cert + provisioning profile automatically
-# (-allowProvisioningUpdates), archives the app, and ships it to TestFlight.
+# Runs on a cloud macOS runner (see .github/workflows/mobile-ios.yml). Authenticates to
+# Apple with an App Store Connect API key (no Apple ID password). It creates an App Store
+# *distribution* certificate + provisioning profile via that key, signs manually with
+# them, archives, and ships to TestFlight.
+#
+# Why manual signing (not -allowProvisioningUpdates/automatic): automatic signing tried to
+# mint a *Development* profile, which requires registered test devices — and a CI account
+# has none ("Your team has no devices…"). An App Store profile needs no devices, so we
+# create it explicitly with sigh.
 #
 # Required env (provided by the workflow from GitHub repo secrets):
 #   ASC_KEY_ID        App Store Connect API key — Key ID
 #   ASC_ISSUER_ID     App Store Connect API key — Issuer ID
-#   ASC_KEY_PATH      path to the decoded AuthKey .p8 file
+#   ASC_KEY_PATH      absolute path to the decoded AuthKey .p8 file
 #   APPLE_TEAM_ID     10-char Apple Developer Team ID
 #   GITHUB_RUN_NUMBER used as the (ever-increasing) build number
-
-require "shellwords"
+#
+# The App ID (com.phohanoi.staff) and the App Store Connect app record are created once,
+# manually, in App Store Connect — fastlane's `produce` can't create them with API-key auth.
+#
+# Future hardening: `cert` creates a fresh distribution certificate when it can't find the
+# private key locally; Apple caps distribution certs per account. If we ever hit that cap,
+# switch to `match` with a private certs repo so the cert is reused across runs.
 
 default_platform(:ios)
 
@@ -32,36 +42,40 @@ platform :ios do
       in_house:     false
     )
 
-    # NOTE: the App ID (com.phohanoi.staff) and the App Store Connect app record are
-    # created once, manually, in App Store Connect — fastlane's `produce` can't create
-    # them with API-key auth (it still demands an Apple ID username). After that, Xcode
-    # auto-manages the signing cert + provisioning profile on every build via
-    # -allowProvisioningUpdates below, and upload_to_testflight uses the API key.
-
-    build_num = ENV["GITHUB_RUN_NUMBER"] || Time.now.to_i.to_s
     team_id   = ENV.fetch("APPLE_TEAM_ID")
-    key_path  = File.expand_path(ENV.fetch("ASC_KEY_PATH"))
+    build_num = ENV["GITHUB_RUN_NUMBER"] || Time.now.to_i.to_s
 
-    # Pass the API key through to xcodebuild so -allowProvisioningUpdates can talk to Apple
-    # non-interactively, and pin the team + build number.
-    signing_args = [
-      "-allowProvisioningUpdates",
-      "-authenticationKeyPath #{key_path.shellescape}",
-      "-authenticationKeyID #{ENV.fetch('ASC_KEY_ID')}",
-      "-authenticationKeyIssuerID #{ENV.fetch('ASC_ISSUER_ID')}",
-      "DEVELOPMENT_TEAM=#{team_id}",
-      "CURRENT_PROJECT_VERSION=#{build_num}"
-    ].join(" ")
+    # On CI, put the signing identity in a temporary, unlocked keychain.
+    setup_ci
+
+    # Apple *Distribution* certificate (cert defaults to a distribution cert) and an
+    # *App Store* provisioning profile (sigh defaults to App Store) — both via the API key.
+    cert(api_key: api_key)
+    sigh(api_key: api_key, app_identifier: APP_ID)
+    profile_name = lane_context[SharedValues::SIGH_NAME]
+
+    # Write manual-signing settings into the Xcode project (handles a profile name with
+    # spaces safely, unlike passing it through xcargs).
+    update_code_signing_settings(
+      path:                  PROJECT,
+      use_automatic_signing: false,
+      team_id:               team_id,
+      code_sign_identity:    "Apple Distribution",
+      profile_name:          profile_name,
+      targets:               ["App"],
+      build_configurations:  ["Release"]
+    )
 
     build_app(
-      workspace:      WORKSPACE,
-      scheme:         SCHEME,
-      configuration:  "Release",
-      export_method:  "app-store",
-      xcargs:         signing_args,
+      workspace:     WORKSPACE,
+      scheme:        SCHEME,
+      configuration: "Release",
+      export_method: "app-store",
+      xcargs:        "CURRENT_PROJECT_VERSION=#{build_num}",
       export_options: {
-        signingStyle: "automatic",
-        teamID:       team_id
+        signingStyle:         "manual",
+        teamID:               team_id,
+        provisioningProfiles: { APP_ID => profile_name }
       },
       output_directory: "build",
       output_name:      "PHN-Staff.ipa",
@@ -69,9 +83,9 @@ platform :ios do
     )
 
     upload_to_testflight(
-      api_key:                            api_key,
-      skip_waiting_for_build_processing:  true,
-      skip_submission:                    true
+      api_key:                           api_key,
+      skip_waiting_for_build_processing: true,
+      skip_submission:                   true
     )
   end
 end
