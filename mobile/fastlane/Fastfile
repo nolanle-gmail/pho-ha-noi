@@ -32,19 +32,11 @@ platform :ios do
       in_house:     false
     )
 
-    # Register the App ID + create the App Store Connect app record if they don't exist yet.
-    # Idempotent in spirit: on later runs it already exists, so we swallow the "exists" error.
-    begin
-      produce(
-        app_identifier: APP_ID,
-        app_name:       "PHN Staff",
-        language:       "en-US",
-        skip_itc:       false,
-        skip_devcenter: false
-      )
-    rescue => e
-      UI.important("produce: app/bundle likely already exists — continuing. (#{e.message})")
-    end
+    # NOTE: the App ID (com.phohanoi.staff) and the App Store Connect app record are
+    # created once, manually, in App Store Connect — fastlane's `produce` can't create
+    # them with API-key auth (it still demands an Apple ID username). After that, Xcode
+    # auto-manages the signing cert + provisioning profile on every build via
+    # -allowProvisioningUpdates below, and upload_to_testflight uses the API key.
 
     build_num = ENV["GITHUB_RUN_NUMBER"] || Time.now.to_i.to_s
     team_id   = ENV.fetch("APPLE_TEAM_ID")

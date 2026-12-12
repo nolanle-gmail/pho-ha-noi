@@ -40,8 +40,11 @@ jobs:
 
       - name: Write App Store Connect API key
         run: |
-          mkdir -p fastlane
-          printf '%s' "$ASC_KEY_P8_B64" | base64 --decode > fastlane/AuthKey.p8
+          # Write to an ABSOLUTE path outside the repo. Fastlane runs with its CWD set to
+          # the fastlane/ folder, so a relative path would resolve to fastlane/fastlane/…
+          # and xcodebuild rejects a non-absolute -authenticationKeyPath.
+          printf '%s' "$ASC_KEY_P8_B64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
         env:
           ASC_KEY_P8_B64: ${{ secrets.ASC_KEY_P8_B64 }}
 
@@ -50,7 +53,7 @@ jobs:
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_PATH: fastlane/AuthKey.p8
+          # ASC_KEY_PATH comes from $GITHUB_ENV (absolute path set in the step above)
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
           FASTLANE_SKIP_UPDATE_CHECK: '1'
@@ -60,4 +63,4 @@ jobs:
 
       - name: Clean up API key
         if: always()
-        run: rm -f fastlane/AuthKey.p8
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
