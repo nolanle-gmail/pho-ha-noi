@@ -55,13 +55,25 @@ jobs:
         env:
           ASC_KEY_P8_B64: ${{ secrets.ASC_KEY_P8_B64 }}
 
+      - name: Prepare match git auth
+        run: |
+          # match clones the private certs repo over HTTPS; build the Basic-auth token
+          # from the PAT. tr -d strips any newline base64 might add.
+          AUTH=$(printf 'x-access-token:%s' "$MATCH_GIT_PAT" | base64 | tr -d '\n')
+          echo "MATCH_GIT_BASIC_AUTHORIZATION=$AUTH" >> "$GITHUB_ENV"
+        env:
+          MATCH_GIT_PAT: ${{ secrets.MATCH_GIT_PAT }}
+
       - name: Build & upload to TestFlight
         run: fastlane beta
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          # ASC_KEY_PATH comes from $GITHUB_ENV (absolute path set in the step above)
+          # ASC_KEY_PATH + MATCH_GIT_BASIC_AUTHORIZATION come from $GITHUB_ENV (set above)
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          MATCH_GIT_URL: https://github.com/nolanle-gmail/phn-ios-certs.git
+          MATCH_GIT_BRANCH: main
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
           FASTLANE_SKIP_UPDATE_CHECK: '1'
           FASTLANE_HIDE_CHANGELOG: '1'

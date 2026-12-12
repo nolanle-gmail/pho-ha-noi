@@ -1,28 +1,29 @@
 # PHN Staff — iOS build & TestFlight upload.
 #
 # Runs on a cloud macOS runner (see .github/workflows/mobile-ios.yml). Authenticates to
-# Apple with an App Store Connect API key (no Apple ID password). It creates an App Store
-# *distribution* certificate + provisioning profile via that key, signs manually with
-# them, archives, and ships to TestFlight.
+# Apple with an App Store Connect API key (no Apple ID password), gets the App Store
+# *distribution* certificate + provisioning profile from fastlane `match`, signs with them,
+# archives, and ships to TestFlight.
 #
-# Why manual signing (not -allowProvisioningUpdates/automatic): automatic signing tried to
-# mint a *Development* profile, which requires registered test devices — and a CI account
-# has none ("Your team has no devices…"). An App Store profile needs no devices, so we
-# create it explicitly with sigh.
+# Why match: an individual Apple account caps at 2 distribution certificates. Creating a
+# fresh cert per build (ad-hoc `cert`) exhausts that cap fast because the private key is lost
+# between CI runs. match stores ONE cert + key, encrypted, in a private git repo and reuses
+# it on every build — no churn, no cap.
+#
+# Why an App Store profile (not automatic/-allowProvisioningUpdates): automatic signing tried
+# to mint a *Development* profile, which needs registered test devices a CI account has none
+# of ("Your team has no devices…"). App Store profiles need no devices.
 #
 # Required env (provided by the workflow from GitHub repo secrets):
-#   ASC_KEY_ID        App Store Connect API key — Key ID
-#   ASC_ISSUER_ID     App Store Connect API key — Issuer ID
-#   ASC_KEY_PATH      absolute path to the decoded AuthKey .p8 file
-#   APPLE_TEAM_ID     10-char Apple Developer Team ID
-#   GITHUB_RUN_NUMBER used as the (ever-increasing) build number
+#   ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_PATH   App Store Connect API key (Key ID, Issuer, .p8)
+#   APPLE_TEAM_ID                               10-char Apple Developer Team ID
+#   MATCH_PASSWORD                              passphrase that encrypts the match repo
+#   MATCH_GIT_URL                               https URL of the private certs repo
+#   MATCH_GIT_BASIC_AUTHORIZATION               base64("x-access-token:<PAT>") for that repo
+#   GITHUB_RUN_NUMBER                           used as the (ever-increasing) build number
 #
 # The App ID (com.phohanoi.staff) and the App Store Connect app record are created once,
 # manually, in App Store Connect — fastlane's `produce` can't create them with API-key auth.
-#
-# Future hardening: `cert` creates a fresh distribution certificate when it can't find the
-# private key locally; Apple caps distribution certs per account. If we ever hit that cap,
-# switch to `match` with a private certs repo so the cert is reused across runs.
 
 default_platform(:ios)
 
@@ -45,26 +46,22 @@ platform :ios do
     team_id   = ENV.fetch("APPLE_TEAM_ID")
     build_num = ENV["GITHUB_RUN_NUMBER"] || Time.now.to_i.to_s
 
-    # On CI, put the signing identity in a temporary, unlocked keychain.
+    # Temporary, unlocked keychain for CI; match reads MATCH_KEYCHAIN_* from here.
     setup_ci
-    keychain_name = ENV["MATCH_KEYCHAIN_NAME"] || "fastlane_tmp_keychain"
-    keychain_path = File.expand_path("~/Library/Keychains/#{keychain_name}-db")
-    keychain_pw   = ENV["MATCH_KEYCHAIN_PASSWORD"] || ""
 
-    # Apple *Distribution* certificate (cert defaults to a distribution cert) and an
-    # *App Store* provisioning profile (sigh defaults to App Store) — both via the API key.
-    # Install the cert into the temp keychain setup_ci made; the default login keychain on
-    # the runner is locked, so cert fails to import there.
-    cert(
-      api_key:           api_key,
-      keychain_path:     keychain_path,
-      keychain_password: keychain_pw
+    # Fetch (or, first run, create and store) the App Store distribution cert + profile.
+    match(
+      type:           "appstore",
+      app_identifier: APP_ID,
+      api_key:        api_key,
+      git_url:        ENV.fetch("MATCH_GIT_URL"),
+      git_branch:     ENV["MATCH_GIT_BRANCH"] || "main",
+      readonly:       false
     )
-    sigh(api_key: api_key, app_identifier: APP_ID)
-    profile_name = lane_context[SharedValues::SIGH_NAME]
 
-    # Write manual-signing settings into the Xcode project (handles a profile name with
-    # spaces safely, unlike passing it through xcargs).
+    # match names its App Store profile deterministically.
+    profile_name = "match AppStore #{APP_ID}"
+
     update_code_signing_settings(
       path:                  PROJECT,
       use_automatic_signing: false,
