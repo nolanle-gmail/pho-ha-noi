@@ -45,6 +45,12 @@ jobs:
           npx cap add ios
           npx cap sync ios
 
+      - name: Generate app icon + splash from the PHN logo
+        # Source art lives in mobile/assets/ (icon-only.png, splash.png, …), built from
+        # the restaurant's brand.svg. This writes the full AppIcon set + launch screen
+        # into the freshly generated ios/ project so the installed app shows the logo.
+        run: npx @capacitor/assets generate --ios
+
       - name: Write App Store Connect API key
         run: |
           # Write to an ABSOLUTE path outside the repo. Fastlane runs with its CWD set to
