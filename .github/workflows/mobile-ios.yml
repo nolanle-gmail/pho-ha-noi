@@ -50,8 +50,8 @@ jobs:
         # explicitly so the home-screen label is guaranteed regardless of template.
         run: |
           PLIST=ios/App/App/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Pho Ha Noi Management" "$PLIST" \
-            || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Pho Ha Noi Management" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName PHN ERMS" "$PLIST" \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string PHN ERMS" "$PLIST"
 
       - name: Generate app icon + splash from the PHN logo
         # Source art lives in mobile/assets/ (icon-only.png, splash.png, …), built from

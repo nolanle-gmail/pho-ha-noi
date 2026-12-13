@@ -1,6 +1,6 @@
 {
   "appId": "com.phohanoi.staff",
-  "appName": "Pho Ha Noi Management",
+  "appName": "PHN ERMS",
   "webDir": "www",
   "server": {
     "androidScheme": "https",
