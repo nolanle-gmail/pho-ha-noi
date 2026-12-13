@@ -1,6 +1,6 @@
 {
   "appId": "com.phohanoi.staff",
-  "appName": "PHN Staff",
+  "appName": "Pho Ha Noi Management",
   "webDir": "www",
   "server": {
     "androidScheme": "https",

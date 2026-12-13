@@ -45,6 +45,14 @@ jobs:
           npx cap add ios
           npx cap sync ios
 
+      - name: Set iOS display name
+        # cap add ios seeds the name from capacitor.config appName, but set it
+        # explicitly so the home-screen label is guaranteed regardless of template.
+        run: |
+          PLIST=ios/App/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Pho Ha Noi Management" "$PLIST" \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Pho Ha Noi Management" "$PLIST"
+
       - name: Generate app icon + splash from the PHN logo
         # Source art lives in mobile/assets/ (icon-only.png, splash.png, …), built from
         # the restaurant's brand.svg. This writes the full AppIcon set + launch screen
