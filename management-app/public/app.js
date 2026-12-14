@@ -9955,6 +9955,7 @@ async function renderThread() {
   $('view').innerHTML = `
     <div class="row-between"><h2 class="page">${esc(t.subject || 'Conversation')}</h2>
       <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+        ${t.dm_with ? `<button class="btn sm ghost" id="thCall" title="Voice call ${esc(t.dm_with.name)}">📞 Call</button><button class="btn sm ghost" id="thVCall" title="Video call ${esc(t.dm_with.name)}">📹</button>` : ''}
         ${S.msgArchived
           ? '<button class="btn sm ghost" id="thUnarch">📥 Unarchive</button>'
           : '<button class="btn sm ghost" id="thUnread">◍ Mark unread</button><button class="btn sm ghost" id="thArch">🗄️ Archive</button>'}
@@ -9982,6 +9983,8 @@ async function renderThread() {
   renderReplyPreview('msg:' + tid);
   const backToList = () => { S.replyTo = null; S.msgThread = null; renderMsgTabs(); renderMessages(); };
   $('thBack').onclick = backToList;
+  if ($('thCall')) $('thCall').onclick = () => startCall({ kind: 'dm', to: t.dm_with.id, label: t.dm_with.name }, false);
+  if ($('thVCall')) $('thVCall').onclick = () => startCall({ kind: 'dm', to: t.dm_with.id, label: t.dm_with.name }, true);
   const threadAction = async (path, msg) => { try { await api(`/messages/thread/${tid}/${path}`, { method: 'POST' }); toast(msg); refreshUnread(); backToList(); } catch (e) { toast(e.message, true); } };
   if ($('thUnread')) $('thUnread').onclick = () => threadAction('unread', 'Marked unread');
   if ($('thArch')) $('thArch').onclick = () => threadAction('archive', 'Archived');

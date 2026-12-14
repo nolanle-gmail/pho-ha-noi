@@ -222,7 +222,19 @@ router.get('/thread/:id', (req, res) => {
     .run(req.user.id, tid);
   clearReactionUnseen('message', tid, req.user.id);   // opening the thread clears its reaction badge
   attachReactions('message', msgs, req.user.id);
-  res.json({ thread_id: tid, subject: msgs[0].subject, messages: msgs, me: req.user.id });
+  // If this conversation is strictly 1:1 (just me + one other person), surface that
+  // person so the client can offer a 📞 call from the thread header.
+  let dm_with = null;
+  const parts = db.prepare(`SELECT DISTINCT uid FROM (
+      SELECT sender_id AS uid FROM messages WHERE COALESCE(thread_id, id)=?
+      UNION SELECT user_id AS uid FROM message_recipients WHERE message_id IN (SELECT id FROM messages WHERE COALESCE(thread_id, id)=?)
+    ) WHERE uid IS NOT NULL`).all(tid, tid).map(r => Number(r.uid));
+  if (parts.length === 2 && parts.includes(Number(req.user.id))) {
+    const otherId = parts.find(id => id !== Number(req.user.id));
+    const o = otherId && db.prepare(`SELECT id, name, is_active FROM users WHERE id=?`).get(otherId);
+    if (o && o.is_active) dm_with = { id: o.id, name: o.name };
+  }
+  res.json({ thread_id: tid, subject: msgs[0].subject, messages: msgs, me: req.user.id, dm_with });
 });
 
 // Toggle an emoji reaction on a direct message (tapback). Only a participant (the
