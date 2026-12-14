@@ -37,4 +37,8 @@ module.exports = {
   // connection). Broadcast to every open stream so online dots update live.
   emitPresence: (changes) => { bus.emit('presence', changes); },
   onPresence: (handler) => { bus.on('presence', handler); return () => bus.off('presence', handler); },
+  // In-app calling signals (ring / accept / decline / end) delivered to specific
+  // user ids — payload is the event the client acts on. { user_ids, payload }.
+  emitCall: (msg) => { bus.emit('call', msg); },
+  onCall: (handler) => { bus.on('call', handler); return () => bus.off('call', handler); },
 };

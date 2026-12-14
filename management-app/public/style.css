@@ -1209,3 +1209,33 @@ label.fl { display: block; font-weight: 600; font-size: .82rem; margin: 0 0 .2re
 .pres-roster .pr-row.off .pr-name { color: var(--muted, #6b7280); }
 .pres-count-pill { font-size: .78rem; color: var(--muted, #6b7280); }
 .pres-count-pill b { color: #16a34a; }
+
+/* In-app calling */
+.call-overlay { position: fixed; inset: 0; z-index: 9000; background: rgba(20,14,10,.78); display: flex; align-items: center; justify-content: center; padding: 1rem; }
+.call-box { background: #1b1410; color: #fff; border-radius: 16px; width: 100%; max-width: 720px; max-height: 92vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 10px 40px rgba(0,0,0,.5); }
+.call-head { display: flex; align-items: center; justify-content: space-between; padding: .9rem 1.1rem; border-bottom: 1px solid rgba(255,255,255,.12); }
+.call-title { font-weight: 600; }
+.call-status { font-size: .82rem; color: #e7b461; }
+.call-tiles { flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .6rem; padding: 1rem; overflow: auto; min-height: 180px; }
+.call-tile { background: #241b14; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; aspect-ratio: 4/3; }
+.call-tile .call-media { flex: 1; display: flex; align-items: center; justify-content: center; position: relative; background: #2d221a; }
+.call-tile.has-video .call-media { background: #000; }
+.call-video { width: 100%; height: 100%; object-fit: cover; }
+.call-avatar { width: 64px; height: 64px; border-radius: 50%; background: #7F1414; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 1.6rem; font-weight: 700; }
+.call-name { padding: .35rem .5rem; font-size: .82rem; text-align: center; background: rgba(0,0,0,.25); }
+.call-controls { display: flex; gap: .6rem; justify-content: center; padding: .9rem; border-top: 1px solid rgba(255,255,255,.12); flex-wrap: wrap; }
+.call-btn { font: inherit; font-size: .9rem; color: #fff; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.25); border-radius: 999px; padding: .55rem 1.1rem; cursor: pointer; }
+.call-btn:active { transform: scale(.97); }
+.call-btn.on { background: rgba(234,179,97,.28); border-color: #e7b461; }
+.call-btn.danger { background: #b91c1c; border-color: #b91c1c; }
+.call-btn.ok { background: #16a34a; border-color: #16a34a; }
+/* Incoming-call banner */
+.call-incoming { position: fixed; top: 1rem; left: 50%; transform: translateX(-50%); z-index: 9100; width: calc(100% - 2rem); max-width: 420px; }
+.ci-box { background: #1b1410; color: #fff; border-radius: 14px; padding: .9rem 1rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; box-shadow: 0 8px 30px rgba(0,0,0,.45); animation: ci-in .2s ease; }
+@keyframes ci-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+.ci-who { font-size: 1rem; }
+.ci-sub { font-size: .78rem; color: #e7b461; margin-top: .1rem; }
+.ci-actions { display: flex; gap: .5rem; flex: none; }
+/* Call affordance buttons on rows */
+.call-ring-btn { font: inherit; background: none; border: 0; cursor: pointer; padding: .1rem .25rem; border-radius: 6px; }
+.call-ring-btn:hover { background: var(--surface-2, #f1ece3); }

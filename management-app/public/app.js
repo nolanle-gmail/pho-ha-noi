@@ -420,6 +420,160 @@ function repaintPresence() {
   if (typeof refreshPresenceRoster === 'function') refreshPresenceRoster();
 }
 
+// ── In-app calling (voice / video) via LiveKit ──────────────────────────────
+// A 1:1 DM call or a group huddle. The server mints a short-lived room token; media
+// flows browser ↔ LiveKit Cloud. The SDK is lazy-loaded (vendored) on first use.
+const CALL = { cfg: null, room: null, active: false, connected: false, incoming: null, micOn: true, camOn: false, roomName: null, label: '' };
+async function callEnabled() {
+  if (!CALL.cfg) { try { CALL.cfg = await api('/call/config'); } catch { CALL.cfg = { enabled: false }; } }
+  return !!CALL.cfg.enabled;
+}
+let _lkLoad = null;
+function loadLivekit() {
+  if (window.LivekitClient) return Promise.resolve(window.LivekitClient);
+  if (_lkLoad) return _lkLoad;
+  _lkLoad = new Promise((resolve, reject) => {
+    const s = document.createElement('script'); s.src = '/vendor/livekit-client.umd.min.js';
+    s.onload = () => window.LivekitClient ? resolve(window.LivekitClient) : reject(new Error('load'));
+    s.onerror = () => reject(new Error('load'));
+    document.head.appendChild(s);
+  });
+  return _lkLoad;
+}
+// Start a call. opts = {kind:'dm', to, label} | {kind:'group', group, label}; video bool.
+async function startCall(opts, video) {
+  if (!(await callEnabled())) { toast('In-app calling isn’t set up yet.', true); return; }
+  if (CALL.active) { toast('You’re already in a call.'); return; }
+  let r; try { r = await api('/call/token', { method: 'POST', body: JSON.stringify({ kind: opts.kind, to: opts.to, group: opts.group, ring: true, video: !!video }) }); }
+  catch (e) { toast(e.message, true); return; }
+  await joinRoom({ url: r.url, token: r.token, room: r.room, video: !!video, label: opts.label || r.name });
+}
+async function answerCall(ring) {
+  stopRingtone();
+  const body = { kind: ring.kind, ring: false, video: !!ring.video };
+  if (ring.kind === 'dm') body.to = ring.from_id; else body.group = ring.group;
+  let r; try { r = await api('/call/token', { method: 'POST', body: JSON.stringify(body) }); }
+  catch (e) { toast(e.message, true); clearIncoming(); return; }
+  clearIncoming();
+  await joinRoom({ url: r.url, token: r.token, room: r.room, video: !!ring.video, label: ring.label || ring.from_name });
+}
+async function joinRoom({ url, token, room, video, label }) {
+  let LK; try { LK = await loadLivekit(); } catch { toast('Could not load the call engine.', true); return; }
+  const rm = new LK.Room({ adaptiveStream: true, dynacast: true });
+  CALL.room = rm; CALL.active = true; CALL.connected = false; CALL.roomName = room; CALL.label = label || 'Call'; CALL.micOn = true; CALL.camOn = !!video;
+  renderCallUI();
+  rm.on(LK.RoomEvent.TrackSubscribed, (track, pub, p) => attachRemote(track, p));
+  rm.on(LK.RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach(el => el.remove()));
+  rm.on(LK.RoomEvent.LocalTrackPublished, (pub) => { if (pub.kind === 'video' && pub.track) attachLocalVideo(pub.track); });
+  rm.on(LK.RoomEvent.ParticipantConnected, () => updateCallStatus());
+  rm.on(LK.RoomEvent.ParticipantDisconnected, (p) => { removeTile('p_' + p.identity); updateCallStatus(); });
+  rm.on(LK.RoomEvent.Disconnected, () => endCall(false));
+  try {
+    await rm.connect(url, token);
+    CALL.connected = true;
+    ensureTile('local', 'You');
+    await rm.localParticipant.setMicrophoneEnabled(true);
+    if (video) await rm.localParticipant.setCameraEnabled(true);
+    updateCallStatus();
+  } catch { toast('Could not connect the call.', true); endCall(true); }
+}
+function attachRemote(track, p) {
+  const tile = ensureTile('p_' + p.identity, p.name || 'Caller');
+  const el = track.attach();
+  if (track.kind === 'video') { el.classList.add('call-video'); const m = tile.querySelector('.call-media'); m.innerHTML = ''; m.appendChild(el); tile.classList.add('has-video'); }
+  else { el.style.display = 'none'; tile.appendChild(el); }   // audio autoplays
+  updateCallStatus();
+}
+function attachLocalVideo(track) {
+  const tile = ensureTile('local', 'You'); const el = track.attach(); el.muted = true; el.classList.add('call-video');
+  const m = tile.querySelector('.call-media'); m.innerHTML = ''; m.appendChild(el); tile.classList.add('has-video');
+}
+function ensureTile(id, name) {
+  let t = document.getElementById('tile_' + id);
+  if (!t) {
+    t = document.createElement('div'); t.className = 'call-tile'; t.id = 'tile_' + id;
+    t.innerHTML = `<div class="call-media"><div class="call-avatar">${esc((name || '?').slice(0, 1).toUpperCase())}</div></div><div class="call-name">${esc(name || '')}</div>`;
+    const tiles = document.getElementById('callTiles'); if (tiles) tiles.appendChild(t);
+  }
+  return t;
+}
+function removeTile(id) { const t = document.getElementById('tile_' + id); if (t) t.remove(); }
+function updateCallStatus() {
+  const s = document.getElementById('callStatus'); if (!s) return;
+  const others = document.querySelectorAll('#callTiles .call-tile').length - 1;
+  s.textContent = !CALL.connected ? 'Connecting…' : (others < 1 ? 'Ringing…' : (others === 1 ? 'Connected' : `${others} on the call`));
+}
+function renderCallUI() {
+  let o = document.getElementById('callOverlay');
+  if (!o) { o = document.createElement('div'); o.id = 'callOverlay'; document.body.appendChild(o); }
+  o.className = 'call-overlay';
+  o.innerHTML = `
+    <div class="call-box">
+      <div class="call-head"><span class="call-title">📞 ${esc(CALL.label)}</span><span class="call-status" id="callStatus">Connecting…</span></div>
+      <div class="call-tiles" id="callTiles"></div>
+      <div class="call-controls">
+        <button class="call-btn" id="callMute">🎙️ Mute</button>
+        <button class="call-btn" id="callCam">${CALL.camOn ? '📹 Camera off' : '📹 Camera on'}</button>
+        <button class="call-btn danger" id="callLeave">📞 Leave</button>
+      </div>
+    </div>`;
+  document.getElementById('callMute').onclick = toggleMic;
+  document.getElementById('callCam').onclick = toggleCam;
+  document.getElementById('callLeave').onclick = () => endCall(true);
+}
+async function toggleMic() {
+  if (!CALL.room) return; CALL.micOn = !CALL.micOn;
+  try { await CALL.room.localParticipant.setMicrophoneEnabled(CALL.micOn); } catch { /* */ }
+  const b = document.getElementById('callMute'); if (b) { b.textContent = CALL.micOn ? '🎙️ Mute' : '🔇 Unmute'; b.classList.toggle('on', !CALL.micOn); }
+}
+async function toggleCam() {
+  if (!CALL.room) return; CALL.camOn = !CALL.camOn;
+  try { await CALL.room.localParticipant.setCameraEnabled(CALL.camOn); } catch { /* */ }
+  const b = document.getElementById('callCam'); if (b) b.textContent = CALL.camOn ? '📹 Camera off' : '📹 Camera on';
+  if (!CALL.camOn) { const t = document.getElementById('tile_local'); if (t) { t.classList.remove('has-video'); t.querySelector('.call-media').innerHTML = `<div class="call-avatar">You</div>`; } }
+}
+function endCall(signal) {
+  const room = CALL.roomName, connected = CALL.connected;
+  try { if (CALL.room) CALL.room.disconnect(); } catch { /* */ }
+  if (signal && room) { try { api('/call/signal', { method: 'POST', body: JSON.stringify({ room, type: connected ? 'end' : 'cancel' }) }); } catch { /* */ } }
+  const o = document.getElementById('callOverlay'); if (o) o.remove();
+  CALL.room = null; CALL.active = false; CALL.connected = false; CALL.roomName = null;
+}
+// Incoming call banner (+ ringtone).
+function showIncomingCall(ring) {
+  if (CALL.active) { try { api('/call/signal', { method: 'POST', body: JSON.stringify({ room: ring.room, type: 'decline' }) }); } catch { /* */ } return; }  // busy
+  CALL.incoming = ring;
+  let b = document.getElementById('callIncoming');
+  if (!b) { b = document.createElement('div'); b.id = 'callIncoming'; document.body.appendChild(b); }
+  b.className = 'call-incoming';
+  b.innerHTML = `<div class="ci-box">
+      <div class="ci-who">📞 <strong>${esc(ring.from_name)}</strong><div class="ci-sub">${ring.kind === 'group' ? 'Huddle · ' + esc(ring.label || '') : (ring.video ? 'Video call' : 'Voice call')}</div></div>
+      <div class="ci-actions"><button class="call-btn danger" id="ciDecline">Decline</button><button class="call-btn ok" id="ciAnswer">Answer</button></div>
+    </div>`;
+  document.getElementById('ciAnswer').onclick = () => answerCall(ring);
+  document.getElementById('ciDecline').onclick = () => { try { api('/call/signal', { method: 'POST', body: JSON.stringify({ room: ring.room, type: 'decline' }) }); } catch { /* */ } clearIncoming(); };
+  startRingtone();
+}
+function clearIncoming() { stopRingtone(); CALL.incoming = null; const b = document.getElementById('callIncoming'); if (b) b.remove(); }
+function onCallSignal(d) {
+  if (CALL.incoming && CALL.incoming.room === d.room) { clearIncoming(); toast(`Missed call from ${d.from_name || 'a teammate'}`); return; }
+  if (CALL.active && CALL.roomName === d.room) {
+    if (d.type === 'call_decline') toast(`${d.from_name || 'They'} declined`);
+    if (/^dm-/.test(d.room)) endCall(false);   // DM: the other side left → call over
+  }
+}
+// Minimal ringtone via WebAudio (no asset needed).
+let _ring = null;
+function startRingtone() {
+  try {
+    stopRingtone(); const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    _ring = { ctx, t: null };
+    const beep = () => { const o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'sine'; o.frequency.value = 520; g.gain.value = 0.0001; o.connect(g); g.connect(ctx.destination); const now = ctx.currentTime; g.gain.exponentialRampToValueAtTime(0.15, now + 0.05); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.5); o.start(now); o.stop(now + 0.55); };
+    beep(); _ring.t = setInterval(beep, 1600);
+  } catch { /* audio may be blocked — the banner + push still alert */ }
+}
+function stopRingtone() { if (_ring) { try { clearInterval(_ring.t); _ring.ctx.close(); } catch { /* */ } _ring = null; } }
+
 let MSG_ES = null;
 function setupMessageStream() {
   if (MSG_ES || typeof EventSource === 'undefined') return;
@@ -430,6 +584,8 @@ function setupMessageStream() {
   MSG_ES.onmessage = (e) => {
     let d = null; try { d = JSON.parse(e.data); } catch { /* heartbeat */ }
     if (d && d.type === 'presence') { applyPresenceChanges(d.changes); return; }
+    if (d && d.type === 'call_ring') { showIncomingCall(d); return; }                // someone is calling me
+    if (d && (d.type === 'call_decline' || d.type === 'call_cancel' || d.type === 'call_end')) { onCallSignal(d); return; }
     if (d && d.type === 'alert') { showAlertPopup(d.alert); return; }               // urgent floor ping → pop up
     if (d && d.type === 'alert_ack') { toast(`✓ ${d.user_name || 'Someone'} ${d.completed ? 'marked it done' : 'is on it'}`); if (S.section === 'messages' && S.msgTab === 'alerts') renderMessages(); return; }
     if (d && d.type === 'chat') {                                                    // new chat-group message
@@ -10108,10 +10264,12 @@ function drawRoster() {
   const rows = _rosterStaff.map(s => ({ ...s, online: isUserOnline(s.id) }));
   const on = rows.filter(r => r.online), off = rows.filter(r => !r.online);
   if ($('roCount')) $('roCount').innerHTML = `<b>${on.length}</b> online · ${off.length} offline · ${rows.length} total`;
-  const rowHtml = (r) => `<div class="pr-row ${r.online ? 'on' : 'off'}"><span class="pres-dot ${r.online ? 'on' : 'off'}" data-presence="${r.id}"></span><span class="pr-name">${esc(r.name)}</span><span class="pr-role">${esc(roleLabel(r.role))}${r.location ? ' · ' + esc(shortLoc(r.location)) : ''}</span></div>`;
+  const rowHtml = (r) => `<div class="pr-row ${r.online ? 'on' : 'off'}"><span class="pres-dot ${r.online ? 'on' : 'off'}" data-presence="${r.id}"></span><span class="pr-name">${esc(r.name)}</span><span class="pr-role">${esc(roleLabel(r.role))}${r.location ? ' · ' + esc(shortLoc(r.location)) : ''}</span>${r.online ? `<button class="call-ring-btn" data-call="${r.id}" data-name="${esc(r.name)}" title="Voice call ${esc(r.name)}">📞</button><button class="call-ring-btn" data-vcall="${r.id}" data-name="${esc(r.name)}" title="Video call ${esc(r.name)}">📹</button>` : ''}</div>`;
   body.innerHTML =
     (on.length ? `<div class="pr-group">Online — ${on.length}</div>${on.map(rowHtml).join('')}` : '<div class="pr-group">Online — 0</div><div class="empty" style="padding:.5rem">No one is online right now.</div>') +
     (off.length ? `<div class="pr-group">Offline — ${off.length}</div>${off.map(rowHtml).join('')}` : '');
+  body.querySelectorAll('[data-call]').forEach(b => b.onclick = () => startCall({ kind: 'dm', to: +b.dataset.call, label: b.dataset.name }, false));
+  body.querySelectorAll('[data-vcall]').forEach(b => b.onclick = () => startCall({ kind: 'dm', to: +b.dataset.vcall, label: b.dataset.name }, true));
 }
 // Called by repaintPresence when a presence event arrives — re-split if the modal is open.
 function refreshPresenceRoster() { if (_rosterStaff && $('roBody')) drawRoster(); }
@@ -10170,6 +10328,7 @@ async function renderChatGroup(silent) {
   $('view').innerHTML = `
     <div class="row-between"><h2 class="page">💬 ${esc(d.name)}${d.is_audit ? ' <span class="badge gray">audit view</span>' : ''}${!d.is_active ? ' <span class="badge out">deleted</span>' : ''}</h2>
       <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+        ${d.member && d.is_active ? '<button class="btn sm ghost" id="chatHuddle">🎧 Huddle</button>' : ''}
         <button class="btn sm ghost" id="chatMembers">👥 Members</button>
         ${d.can_delete && d.is_active ? '<button class="btn sm ghost" id="chatDelete">🗑 Delete group</button>' : ''}
         <button class="btn sm ghost" id="chatBack">← Back to chats</button>
@@ -10189,6 +10348,7 @@ async function renderChatGroup(silent) {
   renderReplyPreview('chat:' + gid);
   const stEl = $('chatStream'); if (stEl) stEl.scrollTop = 0;   // newest is at the top
   $('chatBack').onclick = () => { S.replyTo = null; S.chatGroup = null; renderMessages(); };
+  if ($('chatHuddle')) $('chatHuddle').onclick = () => startCall({ kind: 'group', group: +gid, label: d.name }, false);
   $('chatMembers').onclick = async () => {
     const el = $('chatMemberList');
     if (!el.classList.contains('hidden')) { el.classList.add('hidden'); return; }

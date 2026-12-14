@@ -6,7 +6,7 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 const db = require('../db/database');
 const { verifyToken, SECRET, seesAllLocations, userSeesAll, accessibleLocationIds, roleHasCap } = require('../lib/auth');
-const { emitMessages, onMessages, onAlert, onAlertAck, onChat, onTaskComment, emitReaction, onReaction, onPresence } = require('../lib/events');
+const { emitMessages, onMessages, onAlert, onAlertAck, onChat, onTaskComment, emitReaction, onReaction, onPresence, onCall } = require('../lib/events');
 const presence = require('../lib/presence');
 const { pushToUsers } = require('../lib/push');
 const { attachReactions, toggleReaction, markReactionUnseen, clearReactionUnseen, unseenReactionCount } = require('../lib/reactions');
@@ -52,6 +52,10 @@ router.get('/stream', (req, res) => {
   const unsubPres = onPresence((changes) => {
     try { res.write(`data: ${JSON.stringify({ type: 'presence', changes })}\n\n`); } catch { /* closed */ }
   });
+  // In-app call signals (ring / decline / end) addressed to me.
+  const unsubCall = onCall((c) => {
+    if ((c.user_ids || []).map(Number).includes(Number(user.id))) { try { res.write(`data: ${JSON.stringify(c.payload)}\n\n`); } catch { /* closed */ } }
+  });
   const unsub = onMessages((p) => {
     if (p.user_ids.includes(Number(user.id))) { try { res.write('data: {"type":"message"}\n\n'); } catch { /* closed */ } }
   });
@@ -81,7 +85,7 @@ router.get('/stream', (req, res) => {
     }
   });
   const hb = setInterval(() => { try { res.write(': hb\n\n'); } catch { /* closed */ } }, 25000);
-  req.on('close', () => { clearInterval(hb); presence.disconnect(user.id); unsubPres(); unsub(); unsubAlert(); unsubAck(); unsubChat(); unsubTaskComment(); unsubRxn(); });
+  req.on('close', () => { clearInterval(hb); presence.disconnect(user.id); unsubPres(); unsubCall(); unsub(); unsubAlert(); unsubAck(); unsubChat(); unsubTaskComment(); unsubRxn(); });
 });
 
 // Inline-media streaming via a short-lived ticket (so an <img>/<video> src works

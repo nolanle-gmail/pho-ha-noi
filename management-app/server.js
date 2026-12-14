@@ -87,6 +87,7 @@ app.use('/api/visits', require('./routes/visits'));
 app.use('/api/stafftasks', require('./routes/stafftasks'));
 app.use('/api/messages', require('./routes/messages'));
 app.use('/api/chat', require('./routes/chat'));
+app.use('/api/call', require('./routes/call'));
 app.use('/api/push', require('./routes/push'));
 app.use('/api/alerts', require('./routes/alerts'));
 // Staff-facing Service Flow (service key + ?as=). Mounted BEFORE the '/api' core router

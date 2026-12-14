@@ -32,6 +32,7 @@ app.use('/api/myschedule', require('./routes/schedule'));
 app.use('/api/activity-feed', require('./routes/activityfeed'));
 app.use('/api/messages', require('./routes/messages'));
 app.use('/api/chat', require('./routes/chat'));
+app.use('/api/call', require('./routes/call'));
 app.use('/api/push', require('./routes/push'));
 app.use('/api/alerts', require('./routes/alerts'));
 app.use('/api/serviceflow', require('./routes/serviceflow'));
