@@ -4069,20 +4069,20 @@ function editHoursModal(loc) {
     <p class="sub" style="margin:.1rem 0 .7rem;color:var(--muted)">Two service periods per day (e.g. lunch then dinner). Leave the second period blank for a single period.</p>
     ${days.map((d, i) => { const h = hoursMap[i] || dft; return `<div class="hours-row"><span>${d}</span>
       <div class="hours-periods">
-        <div class="hours-pair"><span class="hours-pn">1</span><input type="time" data-open="${i}" value="${h.open_time || ''}"> – <input type="time" data-close="${i}" value="${h.close_time || ''}"></div>
-        <div class="hours-pair"><span class="hours-pn">2</span><input type="time" data-open2="${i}" value="${h.open_time2 || ''}"> – <input type="time" data-close2="${i}" value="${h.close_time2 || ''}"></div>
+        <div class="hours-pair"><span class="hours-pn">1</span>${timeField('open-' + i, h.open_time || '')} – ${timeField('close-' + i, h.close_time || '')}</div>
+        <div class="hours-pair"><span class="hours-pn">2</span>${timeField('open2-' + i, h.open_time2 || '')} – ${timeField('close2-' + i, h.close_time2 || '')}</div>
       </div>
       <label class="hours-cl"><input type="checkbox" data-closed="${i}" ${h.is_closed ? 'checked' : ''}> <span>Closed</span></label></div>`; }).join('')}
     <div class="actions"><button class="btn ghost" id="mCancel">Cancel</button><button class="btn" id="mOk">Save hours</button></div></div></div>`;
   const close = () => host.innerHTML = '';
   $('mCancel').onclick = close;
   host.querySelector('.modal-bg').onclick = (e) => { if (e.target.classList.contains('modal-bg')) close(); };
-  const val = (sel) => host.querySelector(sel).value || null;
+  wireTimeFields(host);
   $('mOk').onclick = async () => {
     const hours = days.map((d, i) => ({
       day_of_week: i,
-      open_time: val(`[data-open="${i}"]`), close_time: val(`[data-close="${i}"]`),
-      open_time2: val(`[data-open2="${i}"]`), close_time2: val(`[data-close2="${i}"]`),
+      open_time: readTimeField('open-' + i) || null, close_time: readTimeField('close-' + i) || null,
+      open_time2: readTimeField('open2-' + i) || null, close_time2: readTimeField('close2-' + i) || null,
       is_closed: host.querySelector(`[data-closed="${i}"]`).checked ? 1 : 0,
     }));
     try { await api('/locations/' + loc.id + '/hours', { method: 'PUT', body: JSON.stringify({ hours }) }); toast('Hours updated'); close(); renderLocDetail(); }
@@ -5033,8 +5033,8 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
       <label id="leaveHoursWrap" hidden>Hours<input id="s_leave_hours" type="number" min="0.5" step="0.5" value="${esc(shift && shift.leave_hours != null ? shift.leave_hours : 8)}" /></label>
     </div>
     <div class="form-grid" id="timeRow">
-      <label>Start<input id="s_start" type="time" value="${esc(shift && shift.start_time || '10:00')}" /></label>
-      <label>End<input id="s_end" type="time" value="${esc(shift && shift.end_time || '18:00')}" /></label>
+      <label>Start${timeField('s_start', (shift && shift.start_time) || '10:00')}</label>
+      <label>End${timeField('s_end', (shift && shift.end_time) || '18:00')}</label>
     </div>
     <div class="form-grid"><label style="grid-column:1/-1">Notes<input id="s_notes" value="${esc(shift && shift.notes || '')}" placeholder="Optional" /></label></div>
     <div id="workOnly">
@@ -5101,6 +5101,7 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
   if ($('s_color')) $('s_color').onchange = updateColorSwatch;
   host.querySelectorAll('[data-job]').forEach(c => c.addEventListener('change', updateColorSwatch));
   updateColorSwatch();
+  wireTimeFields(host);   // typeable Start/End time fields
 
   // Live overtime check — 8h/day and 40h/week, across every location the person works.
   // In role mode the staff member changes via the dropdown, so recompute per selection.
@@ -5113,11 +5114,11 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
   refreshOthers();
   // Breaks: manager sets only the start; each break is a fixed 10 minutes.
   const collectBreaks = () => [...host.querySelectorAll('[data-brk]')]
-    .map(r => ({ start_time: r.querySelector('.brk-start').value, label: r.querySelector('.brk-label').value.trim() }))
+    .map(r => ({ start_time: readTimeEntryEl(r.querySelector('.brk-start')), label: r.querySelector('.brk-label').value.trim() }))
     .filter(b => b.start_time);
   let over = false;
   const recompute = () => {
-    const proposed = shiftHours($('s_start').value, $('s_end').value); // breaks don't reduce hours
+    const proposed = shiftHours(readTimeField('s_start') || '', readTimeField('s_end') || ''); // breaks don't reduce hours
     const day = sumHours(otherDay) + proposed, week = sumHours(otherWeek) + proposed;
     const msgs = [];
     if (day > DAILY_MAX) msgs.push(`This day totals <strong>${fmtH(day)}h</strong> — over the ${DAILY_MAX}h daily limit.`);
@@ -5141,23 +5142,24 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
       : dayCap === Infinity
         ? `${totalDay} break${totalDay === 1 ? '' : 's'} today (10 min each) — over 10h/day, no limit.`
         : `${totalDay}/${DAY_BREAK_CAP} breaks today${otherDayBreaks ? ` (${otherDayBreaks} on another shift)` : ''} — max ${DAY_BREAK_CAP}/day unless over 10h.`;
-    // Break start must stay inside the shift, leaving room for the 10-min break.
-    host.querySelectorAll('.brk-start').forEach(i => { i.min = $('s_start').value || ''; i.max = addMinutes($('s_end').value, -BREAK_MIN) || ''; });
-    host.querySelectorAll('.brk-end-label').forEach(sp => { const st = sp.closest('[data-brk]').querySelector('.brk-start').value; sp.textContent = st ? addMinutes(st, BREAK_MIN) : '—'; });
+    // The 10-min break end shown next to each break start (validated at save).
+    host.querySelectorAll('.brk-end-label').forEach(sp => { const st = readTimeEntryEl(sp.closest('[data-brk]').querySelector('.brk-start')); sp.textContent = st ? addMinutes(st, BREAK_MIN) : '—'; });
   };
   // Break rows — start time + optional label; end is start + 10 min (shown, not set).
   const addBreakRow = (b = {}) => {
     const row = document.createElement('div');
     row.className = 'brk-row'; row.dataset.brk = '1';
-    row.innerHTML = `<input type="time" class="brk-start" value="${esc(b.start_time || '')}"/><span class="brk-auto">→ <span class="brk-end-label">—</span> · 10 min</span><input class="brk-label" placeholder="Label (optional)" value="${esc(b.label || '')}"/><button type="button" class="brk-del" title="Remove break">✕</button>`;
+    row.innerHTML = `${timeField(null, b.start_time || '', 'brk-start')}<span class="brk-auto">→ <span class="brk-end-label">—</span> · 10 min</span><input class="brk-label" placeholder="Label (optional)" value="${esc(b.label || '')}"/><button type="button" class="brk-del" title="Remove break">✕</button>`;
     row.querySelector('.brk-del').onclick = () => { row.remove(); recompute(); };
-    row.querySelectorAll('input').forEach(i => i.oninput = recompute);
+    wireTimeFields(row);
+    onTimeFieldChange(row.querySelector('.brk-start'), recompute);
+    row.querySelectorAll('.brk-label').forEach(i => i.oninput = recompute);
     $('brkList').appendChild(row);
     recompute();
   };
   (shift && shift.breaks || []).forEach(addBreakRow);
   $('addBrk').onclick = () => addBreakRow();
-  $('s_start').oninput = recompute; $('s_end').oninput = recompute;
+  onTimeFieldChange('s_start', recompute); onTimeFieldChange('s_end', recompute);
   recompute();
   setStaffWarn();   // reassign mode may open pre-selected to someone already on leave that day
 
@@ -5176,7 +5178,7 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
       const body = { user_id: cur.id, location_id: location.id, shift_date: dayIso, kind, notes: $('s_notes').value };
       if (mode === 'all_day') body.all_day = 1;
       else if (mode === 'hours') { const n = parseFloat($('s_leave_hours').value); if (!(n > 0)) { $('mErr').textContent = 'Enter the number of leave hours.'; return; } body.leave_hours = n; }
-      else { body.start_time = $('s_start').value; body.end_time = $('s_end').value; if (!body.start_time || !body.end_time) { $('mErr').textContent = 'Enter a from and a to time.'; return; } }
+      else { body.start_time = readTimeField('s_start'); body.end_time = readTimeField('s_end'); if (body.start_time === null || body.end_time === null || !body.start_time || !body.end_time) { $('mErr').textContent = 'Enter a valid from and to time.'; return; } }
       try {
         if (isNew) await api('/schedule/shifts', { method: 'POST', body: JSON.stringify(body) });
         else await api('/schedule/shifts/' + shift.id, { method: 'PUT', body: JSON.stringify(body) });
@@ -5186,7 +5188,8 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
     }
     if (over && !($('s_ot') && $('s_ot').checked)) { $('mErr').textContent = 'Over the hour limit — tick “Approve overtime exception” to schedule anyway.'; return; }
     const job_ids = [...host.querySelectorAll('[data-job]:checked')].map(c => parseInt(c.dataset.job, 10));
-    const s0 = $('s_start').value, s1 = $('s_end').value;
+    const s0 = readTimeField('s_start'), s1 = readTimeField('s_end');
+    if (s0 === null || s1 === null) { $('mErr').textContent = 'Enter a valid start and end time.'; return; }
     const hrsSave = shiftHours(s0, s1);
     const otherDayBreaksSave = otherDay.reduce((n, s) => n + (s.breaks ? s.breaks.length : 0), 0);
     const dayCapSave = (sumHours(otherDay) + hrsSave) > LONG_DAY_HOURS ? Infinity : Math.max(0, DAY_BREAK_CAP - otherDayBreaksSave);
@@ -5200,7 +5203,7 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
         if (!crosses && (bs < st || bs + BREAK_MIN > en)) { $('mErr').textContent = `A break at ${b.start_time} must fit inside the shift (${s0}–${s1}).`; return; }
       }
     }
-    const body = { user_id: cur.id, location_id: location.id, shift_date: dayIso, start_time: $('s_start').value, end_time: $('s_end').value, notes: $('s_notes').value, job_ids, breaks, color: $('s_color') ? $('s_color').value : '' };
+    const body = { user_id: cur.id, location_id: location.id, shift_date: dayIso, start_time: s0, end_time: s1, notes: $('s_notes').value, job_ids, breaks, color: $('s_color') ? $('s_color').value : '' };
     try {
       if (isNew) await api('/schedule/shifts', { method: 'POST', body: JSON.stringify(body) });
       else await api('/schedule/shifts/' + shift.id, { method: 'PUT', body: JSON.stringify(body) });
@@ -5578,14 +5581,16 @@ function tcClockOutModal(r, isToday) {
   host.innerHTML = `<div class="modal-bg"><div class="modal"><h3>Clock out — ${esc(r.name)}</h3>
     <p class="sub" style="color:var(--muted);margin:.1rem 0 .6rem">${esc(r.name)} is still on the clock (in since ${esc(r.clock_in || '—')}). Set the time they finished${isToday ? ' (defaults to now)' : ' on this day'}.</p>
     <div class="err" id="mErr"></div>
-    <label>Clock-out time<input id="tcoTime" type="time" value="${esc(def)}" /></label>
+    <label>Clock-out time${timeField('tcoTime', def)}</label>
     <div class="actions"><button class="btn ghost" id="mCancel">Cancel</button><button class="btn" id="mOk">Clock out</button></div>
   </div></div>`;
+  wireTimeFields(host);
   const close = () => host.innerHTML = '';
   $('mCancel').onclick = close;
   host.querySelector('.modal-bg').onclick = (e) => { if (e.target.classList.contains('modal-bg')) close(); };
   $('mOk').onclick = async () => {
-    const t = $('tcoTime').value;
+    const t = readTimeField('tcoTime');
+    if (t === null) { $('mErr').textContent = 'Enter a valid time.'; return; }
     if (!t) { $('mErr').textContent = 'Pick the clock-out time.'; return; }
     $('mOk').disabled = true;
     try {
@@ -5607,26 +5612,27 @@ function tcEntryModal(r) {
       : 'Correct the scheduled hours or the clock-in / clock-out times for this entry.'}</p>
     <div class="err" id="mErr"></div>
     <div class="form-grid">
-      <label>Scheduled start<input id="tcStart" type="time" value="${esc(r.shift_start || '')}" /></label>
-      <label>Scheduled end<input id="tcEnd" type="time" value="${esc(r.shift_end || '')}" /></label>
-      <label>Clock-in<input id="tcIn" type="time" value="${esc(r.clock_in_hhmm || '')}" /></label>
-      <label>Clock-out <span style="color:var(--muted);font-weight:400">${r.status === 'in' ? '(still on the clock)' : ''}</span><input id="tcOut" type="time" value="${esc(r.clock_out_hhmm || '')}" /></label>
+      <label>Scheduled start${timeField('tcStart', r.shift_start || '')}</label>
+      <label>Scheduled end${timeField('tcEnd', r.shift_end || '')}</label>
+      <label>Clock-in${timeField('tcIn', r.clock_in_hhmm || '')}</label>
+      <label>Clock-out <span style="color:var(--muted);font-weight:400">${r.status === 'in' ? '(still on the clock)' : ''}</span>${timeField('tcOut', r.clock_out_hhmm || '')}</label>
     </div>
     ${!unsched ? `<div style="margin:.6rem 0 .25rem"><strong>Scheduled breaks</strong> <span style="color:var(--muted);font-weight:400;font-size:.85rem">— planned 10-min breaks; staff get a reminder when it's time</span></div>
     <div id="tcBreaks" style="display:flex;flex-wrap:wrap;gap:.35rem;margin-bottom:.4rem"></div>
     <div style="display:flex;gap:.4rem;align-items:flex-end;flex-wrap:wrap">
-      <label style="flex:0 0 auto;margin:0">Add a break at<input id="tcBrkTime" type="time" /></label>
+      <label style="flex:0 0 auto;margin:0">Add a break at${timeField('tcBrkTime', '')}</label>
       <button class="btn sm" id="tcBrkAdd" type="button">➕ Add break</button>
     </div>` : ''}
     <div style="margin:.8rem 0 .25rem"><strong>Breaks taken</strong> <span style="color:var(--muted);font-weight:400;font-size:.85rem">— record or correct an actual break they took but forgot to punch (doesn't change worked hours)</span></div>
     <div id="tcTaken" style="margin-bottom:.35rem"></div>
     <div style="display:flex;gap:.4rem;align-items:flex-end;flex-wrap:wrap">
-      <label style="margin:0">Break start<input id="tkStart" type="time" /></label>
-      <label style="margin:0">Break end<input id="tkEnd" type="time" /></label>
+      <label style="margin:0">Break start${timeField('tkStart', '')}</label>
+      <label style="margin:0">Break end${timeField('tkEnd', '')}</label>
       <button class="btn sm" id="tkAdd" type="button">➕ Add break taken</button>
     </div>
     <div class="actions" style="margin-top:.8rem"><button class="btn ghost" id="mCancel">Cancel</button><button class="btn" id="mOk">Save</button></div>
   </div></div>`;
+  wireTimeFields(host);
   let breaksDirty = false;
   const close = () => host.innerHTML = '';
   const dismiss = () => { close(); if (breaksDirty) renderLocTimeClock(); };
@@ -5647,13 +5653,14 @@ function tcEntryModal(r) {
     };
     renderBreaks();
     $('tcBrkAdd').onclick = async () => {
-      const t = $('tcBrkTime').value; $('mErr').textContent = '';
+      const t = readTimeField('tcBrkTime'); $('mErr').textContent = '';
+      if (t === null) { $('mErr').textContent = 'Enter a valid break time.'; return; }
       if (!t) { $('mErr').textContent = 'Pick a time for the break.'; return; }
       try {
         const res = await api('/timeclock/break', { method: 'POST', body: JSON.stringify({ location_id: S.locDetailId, user_id: r.user_id, work_date: r.work_date || S.tcDate, start_time: t }) });
         breaksList.push({ id: res.id, start: res.start_time, end: res.end_time });
         breaksList.sort((a, b) => a.start.localeCompare(b.start));
-        $('tcBrkTime').value = ''; breaksDirty = true; renderBreaks(); toast('Break added — staff notified.');
+        clearTimeField('tcBrkTime'); breaksDirty = true; renderBreaks(); toast('Break added — staff notified.');
       } catch (e) { $('mErr').textContent = e.message; }
     };
   }
@@ -5664,13 +5671,14 @@ function tcEntryModal(r) {
       const tx = $('tcTaken'); if (!tx) return;
       tx.innerHTML = takenList.length
         ? takenList.map(b => `<div class="tk-row" style="display:flex;gap:.3rem;align-items:center;flex-wrap:wrap;margin:.2rem 0">
-            <input type="time" class="tk-s" value="${esc(b.start)}" style="width:7.5rem" /><span style="color:var(--muted)">–</span><input type="time" class="tk-e" value="${esc(b.end)}" style="width:7.5rem" />
+            ${timeField(null, b.start, 'tk-s')}<span style="color:var(--muted)">–</span>${timeField(null, b.end, 'tk-e')}
             <span style="color:var(--muted);font-size:.82rem">${b.minutes}m${b.over_min > 0 ? ` <span style="color:var(--out)">(${b.over_min} over)</span>` : ''}</span>
             <button class="btn sm ghost" data-tksave="${b.id}" type="button">Save</button><button data-tkdel="${b.id}" title="Remove this break" style="border:none;background:none;cursor:pointer;color:var(--out);font-weight:700;padding:0 .2rem;line-height:1">×</button></div>`).join('')
         : '<span style="color:var(--muted);font-size:.85rem">No breaks recorded.</span>';
+      wireTimeFields(tx);
       tx.querySelectorAll('[data-tksave]').forEach(btn => btn.onclick = async () => {
-        const row = btn.closest('.tk-row'); const s = row.querySelector('.tk-s').value, en = row.querySelector('.tk-e').value; $('mErr').textContent = '';
-        if (!s || !en) { $('mErr').textContent = 'Set both the break start and end.'; return; }
+        const row = btn.closest('.tk-row'); const s = readTimeEntryEl(row.querySelector('.tk-s')), en = readTimeEntryEl(row.querySelector('.tk-e')); $('mErr').textContent = '';
+        if (s === null || en === null || !s || !en) { $('mErr').textContent = 'Set both the break start and end (valid times).'; return; }
         try {
           const res = await api(`/timeclock/entry/${r.id}/break/${btn.dataset.tksave}`, { method: 'PUT', body: JSON.stringify({ start: s, end: en }) });
           const it = takenList.find(b => String(b.id) === String(btn.dataset.tksave)); if (it) { it.start = res.start; it.end = res.end; it.minutes = res.minutes; it.over_min = res.over_min; }
@@ -5684,13 +5692,13 @@ function tcEntryModal(r) {
     };
     renderTaken();
     $('tkAdd').onclick = async () => {
-      const s = $('tkStart').value, en = $('tkEnd').value; $('mErr').textContent = '';
-      if (!s || !en) { $('mErr').textContent = 'Set both the break start and end.'; return; }
+      const s = readTimeField('tkStart'), en = readTimeField('tkEnd'); $('mErr').textContent = '';
+      if (s === null || en === null || !s || !en) { $('mErr').textContent = 'Set both the break start and end (valid times).'; return; }
       try {
         const res = await api(`/timeclock/entry/${r.id}/break`, { method: 'POST', body: JSON.stringify({ start: s, end: en }) });
         takenList.push({ id: res.id, start: res.start, end: res.end, minutes: res.minutes, over_min: res.over_min });
         takenList.sort((a, b) => a.start.localeCompare(b.start));
-        $('tkStart').value = ''; $('tkEnd').value = ''; breaksDirty = true; renderTaken(); toast('Break recorded — staff notified.');
+        clearTimeField('tkStart'); clearTimeField('tkEnd'); breaksDirty = true; renderTaken(); toast('Break recorded — staff notified.');
       } catch (er) { $('mErr').textContent = er.message; }
     };
   }
@@ -5698,7 +5706,8 @@ function tcEntryModal(r) {
   // (fixing a clock time, or after adding a break) never rewrites the day's schedule.
   const origStart = r.shift_start || '', origEnd = r.shift_end || '', origIn = r.clock_in_hhmm || '', origOut = r.clock_out_hhmm || '';
   $('mOk').onclick = async () => {
-    const st = $('tcStart').value, en = $('tcEnd').value, ci = $('tcIn').value, co = $('tcOut').value;
+    const st = readTimeField('tcStart'), en = readTimeField('tcEnd'), ci = readTimeField('tcIn'), co = readTimeField('tcOut');
+    if ([st, en, ci, co].includes(null)) { $('mErr').textContent = 'Enter a valid time — hour 1–12, minutes 00–59.'; return; }
     const payload = {};
     if ((st !== origStart || en !== origEnd) && (st || en)) { payload.start_time = st; payload.end_time = en; }
     if (ci && ci !== origIn) payload.clock_in = ci;
@@ -5723,9 +5732,12 @@ function timeFieldParts(hhmm) {
   h = h % 12; if (h === 0) h = 12;
   return { h: String(h), mm: m[2], ap };
 }
-function timeField(id, hhmm) {
+// Render a field. `id` gives it id="te-<id>" (read by readTimeField(id)); pass extra
+// `cls`/`attrs` for fields inside repeating rows (read by readTimeEntryEl on the row's
+// .time-entry element). step kept at parity with the old inputs via 5-min typing.
+function timeField(id, hhmm, cls, attrs) {
   const p = timeFieldParts(hhmm);
-  return `<span class="time-entry" id="te-${id}">
+  return `<span class="time-entry${cls ? ' ' + cls : ''}"${id ? ` id="te-${id}"` : ''}${attrs ? ' ' + attrs : ''}>
     <input class="te-h" inputmode="numeric" maxlength="2" placeholder="--" value="${esc(p.h)}" aria-label="Hour">
     <span class="te-colon">:</span>
     <input class="te-m" inputmode="numeric" maxlength="2" placeholder="--" value="${esc(p.mm)}" aria-label="Minute">
@@ -5734,8 +5746,9 @@ function timeField(id, hhmm) {
 }
 function wireTimeFields(scope) {
   const root = scope || document;
-  root.querySelectorAll('.time-entry [data-ap]').forEach(b => b.onclick = () => { b.textContent = b.textContent === 'AM' ? 'PM' : 'AM'; });
+  root.querySelectorAll('.time-entry [data-ap]').forEach(b => { if (!b._tew) { b._tew = 1; b.onclick = () => { b.textContent = b.textContent === 'AM' ? 'PM' : 'AM'; }; } });
   root.querySelectorAll('.time-entry .te-h, .time-entry .te-m').forEach(inp => {
+    if (inp._tew) return; inp._tew = 1;
     inp.oninput = () => {
       inp.value = inp.value.replace(/[^0-9]/g, '').slice(0, 2);
       // Typing 2 digits into the hour jumps to minutes, like a real time field.
@@ -5743,9 +5756,9 @@ function wireTimeFields(scope) {
     };
   });
 }
-// '' = empty, null = invalid, else 24h 'HH:MM'.
-function readTimeField(id) {
-  const el = document.getElementById('te-' + id); if (!el) return '';
+// Read one .time-entry element → '' (empty), null (invalid), or 24h 'HH:MM'.
+function readTimeEntryEl(el) {
+  if (!el) return '';
   const h = el.querySelector('.te-h').value.trim(), mm = el.querySelector('.te-m').value.trim();
   if (!h && !mm) return '';
   let hn = parseInt(h, 10); const mn = parseInt(mm || '0', 10);
@@ -5755,6 +5768,16 @@ function readTimeField(id) {
   if (ap === 'AM' && hn === 12) hn = 0;
   return `${String(hn).padStart(2, '0')}:${String(mn).padStart(2, '0')}`;
 }
+const readTimeField = (id) => readTimeEntryEl(document.getElementById('te-' + id));
+function clearTimeField(id) { const el = document.getElementById('te-' + id); if (!el) return; el.querySelector('.te-h').value = ''; el.querySelector('.te-m').value = ''; el.querySelector('[data-ap]').textContent = 'AM'; }
+// Fire `fn` whenever a time field changes (for live recompute). Works on an id or an element.
+function onTimeFieldChange(idOrEl, fn) {
+  const el = typeof idOrEl === 'string' ? document.getElementById('te-' + idOrEl) : idOrEl;
+  if (!el) return;
+  el.querySelectorAll('.te-h, .te-m').forEach(i => i.addEventListener('input', fn));
+  const ap = el.querySelector('[data-ap]'); if (ap) ap.addEventListener('click', fn);
+}
+function setTimeField(id, hhmm) { const el = document.getElementById('te-' + id); if (!el) return; const p = timeFieldParts(hhmm); el.querySelector('.te-h').value = p.h; el.querySelector('.te-m').value = p.mm; el.querySelector('[data-ap]').textContent = p.ap; }
 
 // Manually enter hours for a scheduled staffer who never clocked in (forgot / didn't know how).
 // Creates a brand-new time entry for the board's date — prefilled with their scheduled shift so a
