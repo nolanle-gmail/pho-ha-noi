@@ -450,6 +450,26 @@ function migrate() {
       last_read_id INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (group_id, user_id)
     );
+    -- In-app call log (voice/video). One row per call attempt, for history + missed-call
+    -- badges. A DM call has to_id; a group huddle has group_id. status: ringing → answered
+    -- → ended, or declined / missed (caller gave up before the callee answered).
+    CREATE TABLE IF NOT EXISTS call_logs (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      room        TEXT NOT NULL,
+      kind        TEXT NOT NULL,                         -- 'dm' | 'group'
+      from_id     INTEGER NOT NULL REFERENCES users(id), -- caller
+      to_id       INTEGER REFERENCES users(id),          -- DM callee
+      group_id    INTEGER REFERENCES chat_groups(id),    -- huddle channel
+      video       INTEGER NOT NULL DEFAULT 0,
+      status      TEXT NOT NULL DEFAULT 'ringing',       -- ringing|answered|declined|missed|ended
+      seen        INTEGER NOT NULL DEFAULT 0,            -- callee has cleared the missed badge
+      started_at  TEXT DEFAULT (datetime('now')),
+      answered_at TEXT,
+      ended_at    TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_call_logs_room ON call_logs(room, id);
+    CREATE INDEX IF NOT EXISTS idx_call_logs_to ON call_logs(to_id, id);
+    CREATE INDEX IF NOT EXISTS idx_call_logs_from ON call_logs(from_id, id);
   `);
 
   // Staff profiles: full HR record per person (1:1 with users). Sensitive

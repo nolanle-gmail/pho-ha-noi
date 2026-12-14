@@ -26,5 +26,8 @@ const hasEmail = (req, res) => { if ((req.user.email || '').toLowerCase()) retur
 router.get('/config', (req, res) => { if (!hasEmail(req, res)) return; proxy(res, `/api/call/config?${asParam(req)}`); });
 router.post('/token', (req, res) => { if (!hasEmail(req, res)) return; proxy(res, `/api/call/token?${asParam(req)}`, { method: 'POST', body: JSON.stringify(req.body || {}) }); });
 router.post('/signal', (req, res) => { if (!hasEmail(req, res)) return; proxy(res, `/api/call/signal?${asParam(req)}`, { method: 'POST', body: JSON.stringify(req.body || {}) }); });
+router.get('/history', (req, res) => { if (!hasEmail(req, res)) return; proxy(res, `/api/call/history?${asParam(req)}`); });
+router.get('/missed-count', (req, res) => { if (!hasEmail(req, res)) return; proxy(res, `/api/call/missed-count?${asParam(req)}`); });
+router.post('/seen', (req, res) => { if (!hasEmail(req, res)) return; proxy(res, `/api/call/seen?${asParam(req)}`, { method: 'POST', body: '{}' }); });
 
 module.exports = router;

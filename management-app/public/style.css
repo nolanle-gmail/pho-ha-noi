@@ -1239,3 +1239,10 @@ label.fl { display: block; font-weight: 600; font-size: .82rem; margin: 0 0 .2re
 /* Call affordance buttons on rows */
 .call-ring-btn { font: inherit; background: none; border: 0; cursor: pointer; padding: .1rem .25rem; border-radius: 6px; }
 .call-ring-btn:hover { background: var(--surface-2, #f1ece3); }
+/* Call history rows */
+.call-row { display: flex; align-items: center; gap: .7rem; padding: .55rem .4rem; border-bottom: 1px solid var(--line, #eee); }
+.call-row .call-dir { font-size: 1.1rem; width: 1.4rem; text-align: center; flex: none; color: var(--muted, #6b7280); }
+.call-row.missed .call-dir { color: #dc2626; }
+.call-row .call-who { flex: 1; display: flex; flex-direction: column; }
+.call-row.missed .call-who strong { color: #dc2626; }
+.call-row .call-sub { font-size: .78rem; color: var(--muted, #6b7280); }

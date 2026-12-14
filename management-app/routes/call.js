@@ -63,6 +63,16 @@ router.post('/token', async (req, res) => {
   let token;
   try { token = await livekit.mintToken({ identity: `u${me.id}`, name: me.name, room }); }
   catch { return res.status(500).json({ error: 'Could not start the call.' }); }
+  // Call log (history + missed-call badges). ring=true starts a log; ring=false is the
+  // callee answering, which marks the latest ringing log for this room answered.
+  try {
+    if (kind === 'dm') {
+      if (ring) db.prepare(`INSERT INTO call_logs (room, kind, from_id, to_id, video, status) VALUES (?, 'dm', ?, ?, ?, 'ringing')`).run(room, me.id, audience[0], video ? 1 : 0);
+      else db.prepare(`UPDATE call_logs SET status='answered', answered_at=datetime('now') WHERE id=(SELECT id FROM call_logs WHERE room=? AND status='ringing' ORDER BY id DESC LIMIT 1)`).run(room);
+    } else if (kind === 'group' && ring) {
+      db.prepare(`INSERT INTO call_logs (room, kind, from_id, group_id, video, status, answered_at) VALUES (?, 'group', ?, ?, ?, 'answered', datetime('now'))`).run(room, me.id, group, video ? 1 : 0);
+    }
+  } catch { /* logging is best-effort */ }
   if (ring && audience.length) {
     const payload = { type: 'call_ring', room, kind, from_id: me.id, from_name: me.name, video, label, group };
     try { emitCall({ user_ids: audience, payload }); } catch { /* live ring best-effort */ }
@@ -90,6 +100,38 @@ router.post('/signal', (req, res) => {
   if (dm) audience = [Number(dm[1]), Number(dm[2])].filter(id => id !== Number(me.id));
   else if (grp) audience = db.prepare(`SELECT user_id FROM chat_group_members WHERE group_id=? AND user_id<>?`).all(Number(grp[1]), me.id).map(r => Number(r.user_id));
   if (audience.length) { try { emitCall({ user_ids: audience, payload: { type: 'call_' + type, room, from_id: me.id, from_name: me.name } }); } catch { /* best-effort */ } }
+  // Resolve the call log for history/missed: decline → declined, cancel (caller gave up
+  // before anyone answered) → missed, end → ended.
+  try {
+    if (type === 'decline') db.prepare(`UPDATE call_logs SET status='declined' WHERE id=(SELECT id FROM call_logs WHERE room=? AND status='ringing' ORDER BY id DESC LIMIT 1)`).run(room);
+    else if (type === 'cancel') db.prepare(`UPDATE call_logs SET status='missed' WHERE id=(SELECT id FROM call_logs WHERE room=? AND status='ringing' ORDER BY id DESC LIMIT 1)`).run(room);
+    else if (type === 'end') db.prepare(`UPDATE call_logs SET status='ended', ended_at=datetime('now') WHERE id=(SELECT id FROM call_logs WHERE room=? AND status='answered' ORDER BY id DESC LIMIT 1)`).run(room);
+  } catch { /* best-effort */ }
+  res.json({ success: true });
+});
+
+// My recent calls — as caller, DM callee, or a member of a huddle's channel.
+router.get('/history', (req, res) => {
+  const me = req.user.id;
+  const calls = db.prepare(`
+    SELECT c.id, c.room, c.kind, c.from_id, c.to_id, c.group_id, c.video, c.status, c.started_at, c.answered_at, c.ended_at,
+           f.name AS from_name, t.name AS to_name, g.name AS group_name
+    FROM call_logs c
+    LEFT JOIN users f ON f.id=c.from_id
+    LEFT JOIN users t ON t.id=c.to_id
+    LEFT JOIN chat_groups g ON g.id=c.group_id
+    WHERE c.from_id=? OR c.to_id=? OR (c.kind='group' AND c.group_id IN (SELECT group_id FROM chat_group_members WHERE user_id=?))
+    ORDER BY c.id DESC LIMIT 60`).all(me, me, me);
+  res.json({ me, calls });
+});
+// Count of my unseen missed calls (drives the Calls badge).
+router.get('/missed-count', (req, res) => {
+  const c = db.prepare(`SELECT COUNT(*) c FROM call_logs WHERE to_id=? AND status='missed' AND seen=0`).get(req.user.id).c;
+  res.json({ count: c });
+});
+// Clear my missed-call badge (called when I open the Calls view).
+router.post('/seen', (req, res) => {
+  db.prepare(`UPDATE call_logs SET seen=1 WHERE to_id=? AND status='missed' AND seen=0`).run(req.user.id);
   res.json({ success: true });
 });
 

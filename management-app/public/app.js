@@ -460,12 +460,12 @@ async function answerCall(ring) {
 async function joinRoom({ url, token, room, video, label }) {
   let LK; try { LK = await loadLivekit(); } catch { toast('Could not load the call engine.', true); return; }
   const rm = new LK.Room({ adaptiveStream: true, dynacast: true });
-  CALL.room = rm; CALL.active = true; CALL.connected = false; CALL.roomName = room; CALL.label = label || 'Call'; CALL.micOn = true; CALL.camOn = !!video;
+  CALL.room = rm; CALL.active = true; CALL.connected = false; CALL.hadPeer = false; CALL.roomName = room; CALL.label = label || 'Call'; CALL.micOn = true; CALL.camOn = !!video;
   renderCallUI();
-  rm.on(LK.RoomEvent.TrackSubscribed, (track, pub, p) => attachRemote(track, p));
+  rm.on(LK.RoomEvent.TrackSubscribed, (track, pub, p) => { CALL.hadPeer = true; attachRemote(track, p); });
   rm.on(LK.RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach(el => el.remove()));
   rm.on(LK.RoomEvent.LocalTrackPublished, (pub) => { if (pub.kind === 'video' && pub.track) attachLocalVideo(pub.track); });
-  rm.on(LK.RoomEvent.ParticipantConnected, () => updateCallStatus());
+  rm.on(LK.RoomEvent.ParticipantConnected, () => { CALL.hadPeer = true; updateCallStatus(); });
   rm.on(LK.RoomEvent.ParticipantDisconnected, (p) => { removeTile('p_' + p.identity); updateCallStatus(); });
   rm.on(LK.RoomEvent.Disconnected, () => endCall(false));
   try {
@@ -533,11 +533,12 @@ async function toggleCam() {
   if (!CALL.camOn) { const t = document.getElementById('tile_local'); if (t) { t.classList.remove('has-video'); t.querySelector('.call-media').innerHTML = `<div class="call-avatar">You</div>`; } }
 }
 function endCall(signal) {
-  const room = CALL.roomName, connected = CALL.connected;
+  const room = CALL.roomName, hadPeer = CALL.hadPeer;
   try { if (CALL.room) CALL.room.disconnect(); } catch { /* */ }
-  if (signal && room) { try { api('/call/signal', { method: 'POST', body: JSON.stringify({ room, type: connected ? 'end' : 'cancel' }) }); } catch { /* */ } }
+  if (signal && room) { try { api('/call/signal', { method: 'POST', body: JSON.stringify({ room, type: hadPeer ? 'end' : 'cancel' }) }); } catch { /* */ } }
   const o = document.getElementById('callOverlay'); if (o) o.remove();
-  CALL.room = null; CALL.active = false; CALL.connected = false; CALL.roomName = null;
+  CALL.room = null; CALL.active = false; CALL.connected = false; CALL.hadPeer = false; CALL.roomName = null;
+  if (typeof refreshMissedCalls === 'function') refreshMissedCalls();
 }
 // Incoming call banner (+ ringtone).
 function showIncomingCall(ring) {
@@ -556,11 +557,12 @@ function showIncomingCall(ring) {
 }
 function clearIncoming() { stopRingtone(); CALL.incoming = null; const b = document.getElementById('callIncoming'); if (b) b.remove(); }
 function onCallSignal(d) {
-  if (CALL.incoming && CALL.incoming.room === d.room) { clearIncoming(); toast(`Missed call from ${d.from_name || 'a teammate'}`); return; }
+  if (CALL.incoming && CALL.incoming.room === d.room) { clearIncoming(); toast(`Missed call from ${d.from_name || 'a teammate'}`); refreshMissedCalls(); return; }
   if (CALL.active && CALL.roomName === d.room) {
     if (d.type === 'call_decline') toast(`${d.from_name || 'They'} declined`);
     if (/^dm-/.test(d.room)) endCall(false);   // DM: the other side left → call over
   }
+  refreshMissedCalls();
 }
 // Minimal ringtone via WebAudio (no asset needed).
 let _ring = null;
@@ -573,6 +575,39 @@ function startRingtone() {
   } catch { /* audio may be blocked — the banner + push still alert */ }
 }
 function stopRingtone() { if (_ring) { try { clearInterval(_ring.t); _ring.ctx.close(); } catch { /* */ } _ring = null; } }
+// Unseen missed-call count → the 📞 Calls tab badge.
+async function refreshMissedCalls() {
+  try { S.missedCalls = (await api('/call/missed-count')).count || 0; } catch { S.missedCalls = 0; }
+  if (S.section === 'messages') renderMsgTabs();
+}
+function callDur(a, b) {
+  try { const s = Math.max(0, Math.round((new Date(b.replace(' ', 'T') + 'Z') - new Date(a.replace(' ', 'T') + 'Z')) / 1000)); const m = Math.floor(s / 60); return m ? `${m}m ${s % 60}s` : `${s}s`; } catch { return ''; }
+}
+// Call history (📞 Calls tab) — missed calls highlighted; 📞 to call back a DM.
+async function renderCalls() {
+  const v = $('view');
+  v.innerHTML = '<div class="empty">Loading…</div>';
+  try { await api('/call/seen', { method: 'POST', body: '{}' }); } catch { /* */ }
+  S.missedCalls = 0; renderMsgTabs();
+  let d; try { d = await api('/call/history'); } catch (e) { v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const me = d.me, calls = d.calls || [];
+  const row = (c) => {
+    const incoming = c.to_id === me || (c.kind === 'group' && c.from_id !== me);
+    const missed = c.status === 'missed' && c.to_id === me;
+    const icon = c.kind === 'group' ? '🎧' : missed ? '⤬' : incoming ? '↙' : '↗';
+    const who = c.kind === 'group' ? esc(c.group_name || 'Huddle') : esc(incoming ? c.from_name : c.to_name);
+    const st = c.status === 'missed' ? (missed ? 'Missed' : 'No answer') : c.status === 'declined' ? 'Declined' : c.status === 'answered' ? 'Answered' : c.status === 'ended' ? 'Ended' : 'Ringing';
+    const dur = (c.answered_at && c.ended_at) ? ' · ' + callDur(c.answered_at, c.ended_at) : '';
+    const otherId = incoming ? c.from_id : c.to_id;
+    return `<div class="call-row ${missed ? 'missed' : ''}">
+        <span class="call-dir">${icon}</span>
+        <span class="call-who"><strong>${who}</strong><span class="call-sub">${c.video ? '📹 ' : ''}${st}${dur} · ${msgTime(c.started_at)}</span></span>
+        ${c.kind === 'dm' ? `<button class="call-ring-btn" data-cb="${otherId}" data-name="${who}" title="Call back">📞</button>` : ''}
+      </div>`;
+  };
+  v.innerHTML = `<h2 class="page">📞 Calls <span style="font-weight:400;color:var(--muted);font-size:.9rem">— recent & missed</span></h2>${calls.length ? calls.map(row).join('') : '<div class="empty">No calls yet. Start one from a teammate’s 📞.</div>'}`;
+  v.querySelectorAll('[data-cb]').forEach(b => b.onclick = () => startCall({ kind: 'dm', to: +b.dataset.cb, label: b.dataset.name }, false));
+}
 
 let MSG_ES = null;
 function setupMessageStream() {
@@ -580,7 +615,7 @@ function setupMessageStream() {
   const token = localStorage.getItem('phn_token');
   if (!token) return;
   MSG_ES = new EventSource(`/api/messages/stream?token=${encodeURIComponent(token)}`);
-  MSG_ES.onopen = () => { seedPresence(); };   // (re)seed on connect + reconnect
+  MSG_ES.onopen = () => { seedPresence(); refreshMissedCalls(); };   // (re)seed on connect + reconnect
   MSG_ES.onmessage = (e) => {
     let d = null; try { d = JSON.parse(e.data); } catch { /* heartbeat */ }
     if (d && d.type === 'presence') { applyPresenceChanges(d.changes); return; }
@@ -635,7 +670,7 @@ function showSection(section) {
   if (isInv) { renderTabs(); render(); return; }
   if (isStaff) { renderStaffTabs(); renderStaffModule(); return; }
   if (isReports) { renderReportTabs(); renderReportModule(); return; }
-  if (isMessages) { renderMsgTabs(); renderMessages(); refreshReqPending().then(renderMsgTabs); return; }
+  if (isMessages) { renderMsgTabs(); renderMessages(); refreshReqPending().then(renderMsgTabs); refreshMissedCalls(); return; }
   if (isCentral) { renderCkTabs(); renderCentral(); return; }
   if (isWarehouse) { renderWhTabs(); renderWarehouse(); return; }
   if (section === 'locations') { S.locView = 'list'; S.locDetailId = null; renderLocationsSection(); return; }
@@ -9685,21 +9720,21 @@ async function renderSmsBlast() {
   };
 }
 
-const MSG_TABS = [['inbox', 'Inbox'], ['sent', 'Sent'], ['compose', 'Compose'], ['chat', '💬 Chat'], ['alerts', '🔔 Floor alerts'], ['sms', '📱 Text']];
+const MSG_TABS = [['inbox', 'Inbox'], ['sent', 'Sent'], ['compose', 'Compose'], ['chat', '💬 Chat'], ['calls', '📞 Calls'], ['alerts', '🔔 Floor alerts'], ['sms', '📱 Text']];
 function msgTabsFor() {
   // Managers / owner / HR (manage cap) AND shift leads (server-confirmed via
   // S.canReviewLeave) get a Requests tab for time-off approvals.
   return (myCap('manage') || S.canReviewLeave) ? [...MSG_TABS, ['requests', '📋 Requests']] : MSG_TABS;
 }
 function renderMsgTabs() {
-  $('tabs').innerHTML = msgTabsFor().map(([k, l]) => `<button data-gtab="${k}" class="${S.msgTab === k ? 'active' : ''}">${l}${k === 'inbox' && S.unread ? ` <span class="tab-badge">${S.unread}</span>` : ''}${k === 'chat' && S.chatUnread ? ` <span class="tab-badge">${S.chatUnread}</span>` : ''}${k === 'requests' && S.reqPending ? ` <span class="tab-badge">${S.reqPending}</span>` : ''}</button>`).join('');
+  $('tabs').innerHTML = msgTabsFor().map(([k, l]) => `<button data-gtab="${k}" class="${S.msgTab === k ? 'active' : ''}">${l}${k === 'inbox' && S.unread ? ` <span class="tab-badge">${S.unread}</span>` : ''}${k === 'chat' && S.chatUnread ? ` <span class="tab-badge">${S.chatUnread}</span>` : ''}${k === 'requests' && S.reqPending ? ` <span class="tab-badge">${S.reqPending}</span>` : ''}${k === 'calls' && S.missedCalls ? ` <span class="tab-badge">${S.missedCalls}</span>` : ''}</button>`).join('');
   $('tabs').querySelectorAll('button').forEach(b => b.onclick = () => { S.msgTab = b.dataset.gtab; S.msgThread = null; S.msgArchived = false; S.chatGroup = null; renderMsgTabs(); renderMessages(); });
 }
 function renderMessages() {
   if (S.msgTab === 'chat') { if (S.chatGroup) return renderChatGroup(); $('view').innerHTML = '<div class="empty">Loading…</div>'; return renderChatList(); }
   if (S.msgThread) return renderThread();
   $('view').innerHTML = '<div class="empty">Loading…</div>';
-  ({ inbox: renderInbox, sent: renderSent, compose: renderCompose, alerts: renderFloorAlerts, sms: renderSmsBlast, requests: renderRequests }[S.msgTab] || renderInbox)();
+  ({ inbox: renderInbox, sent: renderSent, compose: renderCompose, alerts: renderFloorAlerts, sms: renderSmsBlast, requests: renderRequests, calls: renderCalls }[S.msgTab] || renderInbox)();
 }
 
 // Refresh the pending time-off count that drives the Requests tab badge.

@@ -178,6 +178,7 @@ async function boot() {
   refreshMsgUnread(); setInterval(refreshMsgUnread, 30000);   // messages badge
   refreshChatUnread(); setInterval(refreshChatUnread, 30000); // chat badge (+ pop-up comparisons)
   refreshReqPending(); setInterval(refreshReqPending, 60000); // time-off requests badge (leads only)
+  refreshMissedCalls(); setInterval(refreshMissedCalls, 60000); // missed-call badge
   refreshAlertCount(); setInterval(refreshAlertCount, 30000); // received-alerts badge
   startRenag();          // 10-min re-nag for anything left unreviewed
   // Floor alerts: managers get a Send button; everyone gets any pending alert on load.
@@ -277,12 +278,12 @@ async function answerCall(ring) {
 async function joinRoom({ url, token, room, video, label }) {
   let LK; try { LK = await loadLivekit(); } catch { toast('Could not load the call engine.', true); return; }
   const rm = new LK.Room({ adaptiveStream: true, dynacast: true });
-  CALL.room = rm; CALL.active = true; CALL.connected = false; CALL.roomName = room; CALL.label = label || 'Call'; CALL.micOn = true; CALL.camOn = !!video;
+  CALL.room = rm; CALL.active = true; CALL.connected = false; CALL.hadPeer = false; CALL.roomName = room; CALL.label = label || 'Call'; CALL.micOn = true; CALL.camOn = !!video;
   renderCallUI();
-  rm.on(LK.RoomEvent.TrackSubscribed, (track, pub, p) => attachRemote(track, p));
+  rm.on(LK.RoomEvent.TrackSubscribed, (track, pub, p) => { CALL.hadPeer = true; attachRemote(track, p); });
   rm.on(LK.RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach(el => el.remove()));
   rm.on(LK.RoomEvent.LocalTrackPublished, (pub) => { if (pub.kind === 'video' && pub.track) attachLocalVideo(pub.track); });
-  rm.on(LK.RoomEvent.ParticipantConnected, () => updateCallStatus());
+  rm.on(LK.RoomEvent.ParticipantConnected, () => { CALL.hadPeer = true; updateCallStatus(); });
   rm.on(LK.RoomEvent.ParticipantDisconnected, (p) => { removeTile('p_' + p.identity); updateCallStatus(); });
   rm.on(LK.RoomEvent.Disconnected, () => endCall(false));
   try {
@@ -350,11 +351,12 @@ async function toggleCam() {
   if (!CALL.camOn) { const t = document.getElementById('tile_local'); if (t) { t.classList.remove('has-video'); t.querySelector('.call-media').innerHTML = `<div class="call-avatar">You</div>`; } }
 }
 function endCall(signal) {
-  const room = CALL.roomName, connected = CALL.connected;
+  const room = CALL.roomName, hadPeer = CALL.hadPeer;
   try { if (CALL.room) CALL.room.disconnect(); } catch { /* */ }
-  if (signal && room) { try { api('/call/signal', { method: 'POST', body: JSON.stringify({ room, type: connected ? 'end' : 'cancel' }) }); } catch { /* */ } }
+  if (signal && room) { try { api('/call/signal', { method: 'POST', body: JSON.stringify({ room, type: hadPeer ? 'end' : 'cancel' }) }); } catch { /* */ } }
   const o = document.getElementById('callOverlay'); if (o) o.remove();
-  CALL.room = null; CALL.active = false; CALL.connected = false; CALL.roomName = null;
+  CALL.room = null; CALL.active = false; CALL.connected = false; CALL.hadPeer = false; CALL.roomName = null;
+  if (typeof refreshMissedCalls === 'function') refreshMissedCalls();
 }
 function showIncomingCall(ring) {
   if (CALL.active) { try { api('/call/signal', { method: 'POST', body: JSON.stringify({ room: ring.room, type: 'decline' }) }); } catch { /* */ } return; }
@@ -372,11 +374,12 @@ function showIncomingCall(ring) {
 }
 function clearIncoming() { stopRingtone(); CALL.incoming = null; const b = document.getElementById('callIncoming'); if (b) b.remove(); }
 function onCallSignal(d) {
-  if (CALL.incoming && CALL.incoming.room === d.room) { clearIncoming(); toast(`Missed call from ${d.from_name || 'a teammate'}`); return; }
+  if (CALL.incoming && CALL.incoming.room === d.room) { clearIncoming(); toast(`Missed call from ${d.from_name || 'a teammate'}`); refreshMissedCalls(); return; }
   if (CALL.active && CALL.roomName === d.room) {
     if (d.type === 'call_decline') toast(`${d.from_name || 'They'} declined`);
     if (/^dm-/.test(d.room)) endCall(false);
   }
+  refreshMissedCalls();
 }
 let _ring = null;
 function startRingtone() {
@@ -388,6 +391,38 @@ function startRingtone() {
   } catch { /* audio may be blocked — banner + push still alert */ }
 }
 function stopRingtone() { if (_ring) { try { clearInterval(_ring.t); _ring.ctx.close(); } catch { /* */ } _ring = null; } }
+async function refreshMissedCalls() {
+  try { S.missedCalls = (await api('/call/missed-count')).count || 0; } catch { S.missedCalls = 0; }
+  if (S.view === 'messages') renderNav();
+}
+function callDur(a, b) {
+  try { const s = Math.max(0, Math.round((new Date(b.replace(' ', 'T') + 'Z') - new Date(a.replace(' ', 'T') + 'Z')) / 1000)); const m = Math.floor(s / 60); return m ? `${m}m ${s % 60}s` : `${s}s`; } catch { return ''; }
+}
+async function renderStaffCalls() {
+  const v = $('view');
+  v.innerHTML = msgSegment('calls') + '<div class="empty">Loading…</div>';
+  try { await api('/call/seen', { method: 'POST', body: '{}' }); } catch { /* */ }
+  S.missedCalls = 0; renderNav();
+  let d; try { d = await api('/call/history'); } catch (e) { v.innerHTML = msgSegment('calls') + `<div class="empty">${esc(e.message)}</div>`; wireMsgSegment(v); return; }
+  const me = d.me, calls = d.calls || [];
+  const row = (c) => {
+    const incoming = c.to_id === me || (c.kind === 'group' && c.from_id !== me);
+    const missed = c.status === 'missed' && c.to_id === me;
+    const icon = c.kind === 'group' ? '🎧' : missed ? '⤬' : incoming ? '↙' : '↗';
+    const who = c.kind === 'group' ? esc(c.group_name || 'Huddle') : esc(incoming ? c.from_name : c.to_name);
+    const st = c.status === 'missed' ? (missed ? 'Missed' : 'No answer') : c.status === 'declined' ? 'Declined' : c.status === 'answered' ? 'Answered' : c.status === 'ended' ? 'Ended' : 'Ringing';
+    const dur = (c.answered_at && c.ended_at) ? ' · ' + callDur(c.answered_at, c.ended_at) : '';
+    const otherId = incoming ? c.from_id : c.to_id;
+    return `<div class="call-row ${missed ? 'missed' : ''}">
+        <span class="call-dir">${icon}</span>
+        <span class="call-who"><strong>${who}</strong><span class="call-sub">${c.video ? '📹 ' : ''}${st}${dur} · ${msgAgo(c.started_at)}</span></span>
+        ${c.kind === 'dm' ? `<button class="call-ring-btn" data-cb="${otherId}" data-name="${who}" title="Call back">📞</button>` : ''}
+      </div>`;
+  };
+  v.innerHTML = msgSegment('calls') + (calls.length ? calls.map(row).join('') : '<div class="empty">No calls yet.</div>');
+  wireMsgSegment(v);
+  v.querySelectorAll('[data-cb]').forEach(b => b.onclick = () => startCall({ kind: 'dm', to: +b.dataset.cb, label: b.dataset.name }, false));
+}
 
 // One SSE connection carries both this app's waitlist events and the Management
 // app's visit events (forwarded server-side), so any change lands sub-second.
@@ -401,7 +436,7 @@ function setupStaffStream() {
   const es = new EventSource(`/api/stream?token=${encodeURIComponent(token)}${loc ? `&location_id=${encodeURIComponent(loc)}` : ''}`);
   STAFF_ES = es;
   setStaffLive('connecting');
-  es.onopen = () => { setStaffLive('live'); seedPresence(); };   // (re)seed presence on connect
+  es.onopen = () => { setStaffLive('live'); seedPresence(); refreshMissedCalls(); };   // (re)seed presence + missed badge on connect
   es.onmessage = (e) => {
     setStaffLive('live');   // any event means the pipe is healthy
     let d = null; try { d = JSON.parse(e.data); } catch { /* comment/heartbeat */ }
@@ -586,6 +621,7 @@ function msgSegment(active) {
   return `<div class="seg" style="margin-bottom:.7rem">
     <button class="seg-btn ${active === 'inbox' ? 'active' : ''}" data-mv="inbox">Inbox${S.unread ? ` (${S.unread})` : ''}</button>
     <button class="seg-btn ${active === 'chat' ? 'active' : ''}" data-mv="chat">💬 Chat${S.chatUnread ? ` (${S.chatUnread})` : ''}</button>
+    <button class="seg-btn ${active === 'calls' ? 'active' : ''}" data-mv="calls">📞 Calls${S.missedCalls ? ` (${S.missedCalls})` : ''}</button>
     ${reqTab}
   </div>`;
 }
@@ -647,6 +683,7 @@ async function renderMessages() {
   if (S.msgThread) return renderThreadView();
   if (S.chatGroup) return renderChatGroupView();
   if (S.msgView === 'chat') return renderChatListView();
+  if (S.msgView === 'calls') return renderStaffCalls();
   if (S.msgView === 'requests') return renderStaffRequests();
   const v = $('view');
   v.innerHTML = '<div class="empty">Loading…</div>';
