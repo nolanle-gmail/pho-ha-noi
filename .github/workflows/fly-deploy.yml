@@ -46,6 +46,23 @@ jobs:
       - name: Set up flyctl
         if: env.FLY_API_TOKEN != ''
         uses: superfly/flyctl-actions/setup-flyctl@master
+      # Push the LiveKit call credentials from GitHub Actions secrets into the Fly app
+      # (management only — it mints call tokens). --stage applies them on the deploy
+      # below, so no extra restart. If the LIVEKIT_* secrets aren't set yet, this is a
+      # no-op and in-app calling simply stays inert (the token endpoint returns 501).
+      - name: Stage LiveKit secrets to Fly (if provided)
+        if: env.FLY_API_TOKEN != ''
+        env:
+          LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
+          LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
+          LIVEKIT_URL: ${{ secrets.LIVEKIT_URL }}
+        run: |
+          if [ -n "$LIVEKIT_API_KEY" ]; then
+            flyctl secrets set --stage LIVEKIT_API_KEY="$LIVEKIT_API_KEY" LIVEKIT_API_SECRET="$LIVEKIT_API_SECRET" LIVEKIT_URL="$LIVEKIT_URL"
+            echo "LiveKit secrets staged — the deploy below applies them."
+          else
+            echo "No LIVEKIT_* GitHub secrets set yet — skipping (in-app calling stays inert)."
+          fi
       - name: Deploy
         if: env.FLY_API_TOKEN != ''
         run: flyctl deploy --remote-only
