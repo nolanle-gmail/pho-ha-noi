@@ -3436,6 +3436,19 @@ messages are **retained for audit**. A group lives until then. Each message you 
 per-member read *position* (not a per-message timestamp), the chat popup shows names but no
 read-time, unlike direct messages.
 
+**Presence — who's online (2026-12-14).** A small **green/grey dot** next to a person shows
+whether they're **online** — i.e. they have the app actively open (a live stream connection),
+*not* location or activity tracking. It works across **both apps**: the console and the Staff
+PWA both hold the same live `/api/messages/stream` connection, and the Staff app's stream is
+proxied into the same endpoint, so one signal covers everyone; a short grace window keeps the
+dot steady across quick reconnects. Managers get a **🟢 "Who's on now"** button on the Chat
+list that opens a live roster splitting **their** staff (the stores they manage; all-location
+leadership sees everyone) into **Online / Offline** with a count — so a manager can see at a
+glance who's reachable right now. Served by `lib/presence.js` (in-memory, single Fly machine)
++ `GET /api/messages/presence` and `/presence/roster`, pushed live as `presence` events on the
+stream. (This is the foundation for **in-app calling** — tap an online teammate to voice/video
+call them — which is the planned next step.)
+
 **@mentions.** Inside a chat group you can **call out a teammate**: type **`@`** in the
 message box and a **type-ahead picker** of the group's members appears — keep typing to
 filter, then click (or ↑/↓ + Enter/Tab) to insert **`@Name`**. In the posted thread, any

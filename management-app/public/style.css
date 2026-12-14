@@ -1195,3 +1195,17 @@ button.ship-ord.pick .mono { color: var(--muted); }
 
 /* HR document editor — compact field labels. */
 label.fl { display: block; font-weight: 600; font-size: .82rem; margin: 0 0 .2rem; color: var(--muted, #6b7280); }
+
+/* Presence dot — who's online (live app connection). */
+.pres-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; flex: none; vertical-align: middle; margin-right: .4rem; background: #cbd5e1; }
+.pres-dot.on { background: #22c55e; box-shadow: 0 0 0 2px rgba(34,197,94,.2); }
+.pres-dot.off { background: #cbd5e1; }
+/* Who's-on-now roster */
+.pres-roster { max-height: 60vh; overflow: auto; }
+.pres-roster .pr-group { font-family: var(--font-mono, monospace); font-size: .72rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted, #6b7280); margin: .9rem 0 .35rem; }
+.pres-roster .pr-row { display: flex; align-items: center; gap: .5rem; padding: .32rem .2rem; border-bottom: 1px solid var(--line, #eee); }
+.pres-roster .pr-row .pr-name { flex: 1; }
+.pres-roster .pr-row .pr-role { color: var(--muted, #6b7280); font-size: .8rem; }
+.pres-roster .pr-row.off .pr-name { color: var(--muted, #6b7280); }
+.pres-count-pill { font-size: .78rem; color: var(--muted, #6b7280); }
+.pres-count-pill b { color: #16a34a; }

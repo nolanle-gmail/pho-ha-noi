@@ -395,14 +395,41 @@ function pushSettingsHtml() {
 
 // App-wide live push for messages: the badge (and an open inbox) update the
 // moment someone sends to me, instead of waiting for the next poll.
+// ── Presence (who's online) ───────────────────────────────────────────────
+// A live set of user ids with an open app connection. Seeded from /presence and
+// kept current by 'presence' events on the message stream. "Online" = the person
+// has the app open (an active stream) — not location or activity tracking.
+const PRESENCE = new Set();
+async function seedPresence() {
+  try { const r = await api('/messages/presence'); PRESENCE.clear(); (r.online || []).forEach(id => PRESENCE.add(Number(id))); repaintPresence(); } catch { /* best-effort */ }
+}
+function applyPresenceChanges(changes) {
+  (changes || []).forEach(c => { if (c.online) PRESENCE.add(Number(c.user_id)); else PRESENCE.delete(Number(c.user_id)); });
+  repaintPresence();
+}
+const isUserOnline = (id) => PRESENCE.has(Number(id));
+// A small dot to drop next to a person's name. data-presence lets live flips repaint
+// it in place without re-rendering the whole list.
+const presenceDot = (id) => `<span class="pres-dot ${isUserOnline(id) ? 'on' : 'off'}" data-presence="${id}" title="${isUserOnline(id) ? 'Online' : 'Offline'}"></span>`;
+function repaintPresence() {
+  document.querySelectorAll('[data-presence]').forEach(el => {
+    const on = isUserOnline(el.dataset.presence);
+    el.classList.toggle('on', on); el.classList.toggle('off', !on);
+    el.title = on ? 'Online' : 'Offline';
+  });
+  if (typeof refreshPresenceRoster === 'function') refreshPresenceRoster();
+}
+
 let MSG_ES = null;
 function setupMessageStream() {
   if (MSG_ES || typeof EventSource === 'undefined') return;
   const token = localStorage.getItem('phn_token');
   if (!token) return;
   MSG_ES = new EventSource(`/api/messages/stream?token=${encodeURIComponent(token)}`);
+  MSG_ES.onopen = () => { seedPresence(); };   // (re)seed on connect + reconnect
   MSG_ES.onmessage = (e) => {
     let d = null; try { d = JSON.parse(e.data); } catch { /* heartbeat */ }
+    if (d && d.type === 'presence') { applyPresenceChanges(d.changes); return; }
     if (d && d.type === 'alert') { showAlertPopup(d.alert); return; }               // urgent floor ping → pop up
     if (d && d.type === 'alert_ack') { toast(`✓ ${d.user_name || 'Someone'} ${d.completed ? 'marked it done' : 'is on it'}`); if (S.section === 'messages' && S.msgTab === 'alerts') renderMessages(); return; }
     if (d && d.type === 'chat') {                                                    // new chat-group message
@@ -10036,6 +10063,7 @@ async function renderChatList() {
   if (S.section !== 'messages' || S.chatGroup) return;   // a deep-link opened a group meanwhile — don't clobber
   $('view').innerHTML = `
       <div style="display:flex;gap:.4rem">
+        ${(MSG_LEADERSHIP.includes(S.user.role) || MSG_MANAGERS.includes(S.user.role)) ? '<button class="btn sm ghost" id="whosOn">🟢 Who’s on now</button>' : ''}
         ${isLead ? `<button class="btn sm ghost" id="chatScopeToggle">${scopeAll ? '← My groups' : 'All groups (audit)'}</button>` : ''}
         <button class="btn" id="chatNew">＋ New group</button>
       </div></div>
@@ -10048,9 +10076,42 @@ async function renderChatList() {
         <div class="msg-body">${g.last_body ? esc(g.last_body) : '<span style="color:var(--muted)">No messages yet.</span>'}${g.unread ? ` <span class="tab-badge">${g.unread} new</span>` : ''}</div>
       </div>`).join('')}</div>` : '<div class="empty">No chat groups yet. Click <strong>＋ New group</strong> to start one.</div>'}`;
   if ($('chatScopeToggle')) $('chatScopeToggle').onclick = () => { S.chatScope = scopeAll ? 'mine' : 'all'; renderChatList(); };
+  if ($('whosOn')) $('whosOn').onclick = () => openPresenceRoster();
   $('chatNew').onclick = () => openNewChatGroup();
   $('view').querySelectorAll('[data-cg]').forEach(c => c.onclick = () => { S.chatGroup = c.dataset.cg; renderMessages(); });
 }
+
+// ── "Who's on now" roster (managers) ────────────────────────────────────────
+// A live list of the manager's staff split into Online / Offline, grouped by store.
+// Refreshes in place as presence events arrive (refreshPresenceRoster).
+let _rosterStaff = null;   // cached roster rows while the modal is open
+async function openPresenceRoster() {
+  const host = $('modalHost');
+  host.innerHTML = `<div class="modal-bg"><div class="modal">
+    <div class="row-between"><h3 style="margin:0">🟢 Who’s on now</h3><button class="btn sm ghost" id="roClose">Close</button></div>
+    <div class="pres-count-pill" id="roCount" style="margin:.3rem 0 .2rem">Loading…</div>
+    <div class="pres-roster" id="roBody"></div>
+  </div></div>`;
+  const close = () => { host.innerHTML = ''; _rosterStaff = null; };
+  $('roClose').onclick = close;
+  host.querySelector('.modal-bg').onclick = (e) => { if (e.target === host.querySelector('.modal-bg')) close(); };
+  try { const r = await api('/messages/presence/roster'); _rosterStaff = r.staff || []; }
+  catch (e) { $('roBody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  drawRoster();
+}
+function drawRoster() {
+  const body = $('roBody'); if (!body || !_rosterStaff) return;
+  // Mark each row's current online state from live presence, then split.
+  const rows = _rosterStaff.map(s => ({ ...s, online: isUserOnline(s.id) }));
+  const on = rows.filter(r => r.online), off = rows.filter(r => !r.online);
+  if ($('roCount')) $('roCount').innerHTML = `<b>${on.length}</b> online · ${off.length} offline · ${rows.length} total`;
+  const rowHtml = (r) => `<div class="pr-row ${r.online ? 'on' : 'off'}"><span class="pres-dot ${r.online ? 'on' : 'off'}" data-presence="${r.id}"></span><span class="pr-name">${esc(r.name)}</span><span class="pr-role">${esc(roleLabel(r.role))}${r.location ? ' · ' + esc(shortLoc(r.location)) : ''}</span></div>`;
+  body.innerHTML =
+    (on.length ? `<div class="pr-group">Online — ${on.length}</div>${on.map(rowHtml).join('')}` : '<div class="pr-group">Online — 0</div><div class="empty" style="padding:.5rem">No one is online right now.</div>') +
+    (off.length ? `<div class="pr-group">Offline — ${off.length}</div>${off.map(rowHtml).join('')}` : '');
+}
+// Called by repaintPresence when a presence event arrives — re-split if the modal is open.
+function refreshPresenceRoster() { if (_rosterStaff && $('roBody')) drawRoster(); }
 
 // Highlight @Name mentions in an already-HTML-escaped chat body. `rows` is the member list
 // (d.reads: {user_id,name}); a mention of the current user gets the stronger ".me" style.
@@ -10143,7 +10204,7 @@ async function renderChatGroup(silent) {
       </div>` : '';
       el.innerHTML = `<div class="section" style="margin:.4rem 0">
         <div class="row-between"><strong>${g.members.length} member${g.members.length > 1 ? 's' : ''}</strong>${mng ? '<button class="btn sm ghost" id="cgAddMem">＋ Add members</button>' : ''}</div>
-        <div class="cg-chips">${g.members.map(u => `<span class="cg-chip">${esc(u.name)} <span class="muted" style="font-size:.75rem">${esc(roleLabel(u.role))}</span>${mng ? ` <button class="cg-chip-x" data-rmmem="${u.id}" title="Remove ${esc(u.name)}">✕</button>` : ''}</span>`).join('')}</div>
+        <div class="cg-chips">${g.members.map(u => `<span class="cg-chip">${presenceDot(u.id)}${esc(u.name)} <span class="muted" style="font-size:.75rem">${esc(roleLabel(u.role))}</span>${mng ? ` <button class="cg-chip-x" data-rmmem="${u.id}" title="Remove ${esc(u.name)}">✕</button>` : ''}</span>`).join('')}</div>
       </div>${locPicker}`;
       el.classList.remove('hidden');
       el.querySelectorAll('[data-rmmem]').forEach(b => b.onclick = () => removeChatMember(gid, b.dataset.rmmem));

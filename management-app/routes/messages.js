@@ -5,8 +5,9 @@
 const express = require('express');
 const jwt = require('jsonwebtoken');
 const db = require('../db/database');
-const { verifyToken, SECRET } = require('../lib/auth');
-const { emitMessages, onMessages, onAlert, onAlertAck, onChat, onTaskComment, emitReaction, onReaction } = require('../lib/events');
+const { verifyToken, SECRET, seesAllLocations, userSeesAll, accessibleLocationIds, roleHasCap } = require('../lib/auth');
+const { emitMessages, onMessages, onAlert, onAlertAck, onChat, onTaskComment, emitReaction, onReaction, onPresence } = require('../lib/events');
+const presence = require('../lib/presence');
 const { pushToUsers } = require('../lib/push');
 const { attachReactions, toggleReaction, markReactionUnseen, clearReactionUnseen, unseenReactionCount } = require('../lib/reactions');
 
@@ -44,6 +45,13 @@ router.get('/stream', (req, res) => {
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
   if (res.flushHeaders) res.flushHeaders();
   res.write(': connected\n\n');
+  // Mark this user online for as long as the stream is open (both apps land here).
+  presence.connect(user.id);
+  // Presence flips are broadcast to every open stream; the client filters to the
+  // names it's showing and repaints their online dot.
+  const unsubPres = onPresence((changes) => {
+    try { res.write(`data: ${JSON.stringify({ type: 'presence', changes })}\n\n`); } catch { /* closed */ }
+  });
   const unsub = onMessages((p) => {
     if (p.user_ids.includes(Number(user.id))) { try { res.write('data: {"type":"message"}\n\n'); } catch { /* closed */ } }
   });
@@ -73,7 +81,7 @@ router.get('/stream', (req, res) => {
     }
   });
   const hb = setInterval(() => { try { res.write(': hb\n\n'); } catch { /* closed */ } }, 25000);
-  req.on('close', () => { clearInterval(hb); unsub(); unsubAlert(); unsubAck(); unsubChat(); unsubTaskComment(); unsubRxn(); });
+  req.on('close', () => { clearInterval(hb); presence.disconnect(user.id); unsubPres(); unsub(); unsubAlert(); unsubAck(); unsubChat(); unsubTaskComment(); unsubRxn(); });
 });
 
 // Inline-media streaming via a short-lived ticket (so an <img>/<video> src works
@@ -103,6 +111,40 @@ router.use((req, res, next) => {
 });
 
 const canBroadcast = (role) => ['owner', 'advanced_admin', 'ceo', 'president', 'admin', 'hr', 'manager'].includes(role);
+
+// ── Presence ──────────────────────────────────────────────────────────────────
+// Who is online right now (ids only — the client maps them to the names it already
+// shows and paints a dot). Any signed-in app user; "online" = a live app stream.
+router.get('/presence', (req, res) => {
+  res.json({ online: presence.onlineIds() });
+});
+
+// Manager "Who's on now" roster — this person's staff with online status, grouped
+// by location. Managers/leads see the stores they can access; all-location
+// leadership sees everyone. Authorized (manage cap) only.
+router.get('/presence/roster', (req, res) => {
+  if (!roleHasCap(req.user.role, 'manage')) return res.status(403).json({ error: 'Not authorized to view the presence roster.' });
+  const all = userSeesAll(req);
+  let rows;
+  if (all) {
+    rows = db.prepare(`SELECT u.id, u.name, u.role, u.location_id, l.name AS location
+      FROM users u LEFT JOIN locations l ON l.id=u.location_id
+      WHERE u.is_active=1 ORDER BY l.name, u.name`).all();
+  } else {
+    const locs = accessibleLocationIds(req) || [];
+    if (!locs.length) return res.json({ online_count: 0, total: 0, staff: [] });
+    const ph = locs.map(() => '?').join(',');
+    // Staff whose HOME is one of my stores, or who ALSO work at one of them.
+    rows = db.prepare(`SELECT u.id, u.name, u.role, u.location_id, l.name AS location
+      FROM users u LEFT JOIN locations l ON l.id=u.location_id
+      WHERE u.is_active=1 AND u.id<>? AND (
+        u.location_id IN (${ph})
+        OR EXISTS (SELECT 1 FROM staff_locations sl WHERE sl.user_id=u.id AND sl.location_id IN (${ph}))
+      ) ORDER BY l.name, u.name`).all(req.user.id, ...locs, ...locs);
+  }
+  const staff = rows.map(r => ({ ...r, online: presence.isOnline(r.id) }));
+  res.json({ online_count: staff.filter(s => s.online).length, total: staff.length, staff });
+});
 
 // People I can message (everyone active except me), with location for grouping.
 router.get('/recipients', (req, res) => {

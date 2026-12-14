@@ -33,4 +33,8 @@ module.exports = {
   // their My Tasks "Comments & feedback" updates without a refresh.
   emitTaskComment: (payload) => { bus.emit('task_comment', payload); },
   onTaskComment: (handler) => { bus.on('task_comment', handler); return () => bus.off('task_comment', handler); },
+  // Presence flips — a user came online or went offline (has / lost a live app
+  // connection). Broadcast to every open stream so online dots update live.
+  emitPresence: (changes) => { bus.emit('presence', changes); },
+  onPresence: (handler) => { bus.on('presence', handler); return () => bus.off('presence', handler); },
 };
