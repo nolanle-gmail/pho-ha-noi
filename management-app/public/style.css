@@ -1196,6 +1196,16 @@ button.ship-ord.pick .mono { color: var(--muted); }
 /* HR document editor — compact field labels. */
 label.fl { display: block; font-weight: 600; font-size: .82rem; margin: 0 0 .2rem; color: var(--muted, #6b7280); }
 
+/* Typeable time field (hh : mm + AM/PM) — works on mobile where native time
+   pickers block typing. */
+.time-entry { display: inline-flex; align-items: center; gap: .1rem; border: 1px solid var(--line, #E7DCCC); border-radius: 8px; padding: .4rem .5rem; background: var(--surface, #fff); }
+.time-entry input { width: 2.3rem; border: 0; font: inherit; text-align: center; padding: .15rem; background: transparent; color: inherit; }
+.time-entry input::placeholder { color: var(--muted, #9ca3af); }
+.time-entry input:focus { outline: none; background: var(--surface-2, #F5EEE2); border-radius: 5px; }
+.time-entry .te-colon { color: var(--muted, #6b7280); padding: 0 .05rem; }
+.time-entry .te-ap { font: inherit; font-weight: 600; margin-left: .35rem; border: 1px solid var(--line, #E7DCCC); background: var(--surface-2, #F5EEE2); border-radius: 6px; padding: .25rem .55rem; cursor: pointer; }
+.time-entry .te-ap:active { transform: scale(.96); }
+
 /* Presence dot — who's online (live app connection). */
 .pres-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; flex: none; vertical-align: middle; margin-right: .4rem; background: #cbd5e1; }
 .pres-dot.on { background: #22c55e; box-shadow: 0 0 0 2px rgba(34,197,94,.2); }

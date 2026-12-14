@@ -5712,6 +5712,50 @@ function tcEntryModal(r) {
   };
 }
 
+// ── Typeable time field ─────────────────────────────────────────────────────
+// Mobile's native <input type="time"> is a wheel you can't type into, so managers
+// on a phone couldn't key in hours. This is plain numeric hour/minute fields + an
+// AM/PM toggle — typeable everywhere. Value in/out is 24h "HH:MM".
+function timeFieldParts(hhmm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm || '');
+  if (!m) return { h: '', mm: '', ap: 'AM' };
+  let h = parseInt(m[1], 10); const ap = h >= 12 ? 'PM' : 'AM';
+  h = h % 12; if (h === 0) h = 12;
+  return { h: String(h), mm: m[2], ap };
+}
+function timeField(id, hhmm) {
+  const p = timeFieldParts(hhmm);
+  return `<span class="time-entry" id="te-${id}">
+    <input class="te-h" inputmode="numeric" maxlength="2" placeholder="--" value="${esc(p.h)}" aria-label="Hour">
+    <span class="te-colon">:</span>
+    <input class="te-m" inputmode="numeric" maxlength="2" placeholder="--" value="${esc(p.mm)}" aria-label="Minute">
+    <button type="button" class="te-ap" data-ap>${p.ap}</button>
+  </span>`;
+}
+function wireTimeFields(scope) {
+  const root = scope || document;
+  root.querySelectorAll('.time-entry [data-ap]').forEach(b => b.onclick = () => { b.textContent = b.textContent === 'AM' ? 'PM' : 'AM'; });
+  root.querySelectorAll('.time-entry .te-h, .time-entry .te-m').forEach(inp => {
+    inp.oninput = () => {
+      inp.value = inp.value.replace(/[^0-9]/g, '').slice(0, 2);
+      // Typing 2 digits into the hour jumps to minutes, like a real time field.
+      if (inp.classList.contains('te-h') && inp.value.length === 2) { const mm = inp.parentNode.querySelector('.te-m'); if (mm) mm.focus(); }
+    };
+  });
+}
+// '' = empty, null = invalid, else 24h 'HH:MM'.
+function readTimeField(id) {
+  const el = document.getElementById('te-' + id); if (!el) return '';
+  const h = el.querySelector('.te-h').value.trim(), mm = el.querySelector('.te-m').value.trim();
+  if (!h && !mm) return '';
+  let hn = parseInt(h, 10); const mn = parseInt(mm || '0', 10);
+  const ap = el.querySelector('[data-ap]').textContent;
+  if (!(hn >= 1 && hn <= 12) || !(mn >= 0 && mn <= 59)) return null;
+  if (ap === 'PM' && hn !== 12) hn += 12;
+  if (ap === 'AM' && hn === 12) hn = 0;
+  return `${String(hn).padStart(2, '0')}:${String(mn).padStart(2, '0')}`;
+}
+
 // Manually enter hours for a scheduled staffer who never clocked in (forgot / didn't know how).
 // Creates a brand-new time entry for the board's date — prefilled with their scheduled shift so a
 // "worked exactly as scheduled" case is one tap. rec = { user_id, name, start, end } (24h HH:MM).
@@ -5721,16 +5765,18 @@ function tcNewEntryModal(rec) {
     <p class="sub" style="color:var(--muted);margin:.1rem 0 .6rem">They were scheduled${rec.start ? ` <strong>${esc(to12h(rec.start))}–${esc(to12h(rec.end || rec.start))}</strong>` : ''} but never clocked in. Enter the clock-in / clock-out they actually worked — this records their hours for ${esc(fmtDay(S.tcDate))}.</p>
     <div class="err" id="mErr"></div>
     <div class="form-grid">
-      <label>Clock-in<input id="ncIn" type="time" value="${esc(rec.start || '')}" /></label>
-      <label>Clock-out <span style="color:var(--muted);font-weight:400">(leave blank if still working)</span><input id="ncOut" type="time" value="${esc(rec.end || '')}" /></label>
+      <label>Clock-in${timeField('ncIn', rec.start || '')}</label>
+      <label>Clock-out <span style="color:var(--muted);font-weight:400">(leave blank if still working)</span>${timeField('ncOut', rec.end || '')}</label>
     </div>
     <div class="actions"><button class="btn ghost" id="mCancel">Cancel</button><button class="btn" id="mOk">Save hours</button></div>
   </div></div>`;
+  wireTimeFields(host);
   const close = () => host.innerHTML = '';
   $('mCancel').onclick = close;
   host.querySelector('.modal-bg').onclick = (e) => { if (e.target.classList.contains('modal-bg')) close(); };
   $('mOk').onclick = async () => {
-    const ci = $('ncIn').value, co = $('ncOut').value;
+    const ci = readTimeField('ncIn'), co = readTimeField('ncOut');
+    if (ci === null || co === null) { $('mErr').textContent = 'Enter a valid time — hour 1–12, minutes 00–59.'; return; }
     if (!ci) { $('mErr').textContent = 'Enter at least a clock-in time.'; return; }
     $('mOk').disabled = true;
     try {
