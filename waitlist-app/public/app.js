@@ -262,9 +262,10 @@ function loadLivekit() {
 async function startCall(opts, video) {
   if (!(await callEnabled())) { toast('In-app calling isn’t set up yet.', true); return; }
   if (CALL.active) { toast('You’re already in a call.'); return; }
+  unlockAudio();   // this click lets the ringback (and later audio) play
   let r; try { r = await api('/call/token', { method: 'POST', body: JSON.stringify({ kind: opts.kind, to: opts.to, group: opts.group, ring: true, video: !!video }) }); }
   catch (e) { toast(e.message, true); return; }
-  await joinRoom({ url: r.url, token: r.token, room: r.room, video: !!video, label: opts.label || r.name });
+  await joinRoom({ url: r.url, token: r.token, room: r.room, video: !!video, label: opts.label || r.name, outgoing: true });
 }
 async function answerCall(ring) {
   stopRingtone();
@@ -275,15 +276,16 @@ async function answerCall(ring) {
   clearIncoming();
   await joinRoom({ url: r.url, token: r.token, room: r.room, video: !!ring.video, label: ring.label || ring.from_name });
 }
-async function joinRoom({ url, token, room, video, label }) {
+async function joinRoom({ url, token, room, video, label, outgoing }) {
   let LK; try { LK = await loadLivekit(); } catch { toast('Could not load the call engine.', true); return; }
   const rm = new LK.Room({ adaptiveStream: true, dynacast: true });
   CALL.room = rm; CALL.active = true; CALL.connected = false; CALL.hadPeer = false; CALL.roomName = room; CALL.label = label || 'Call'; CALL.micOn = true; CALL.camOn = !!video;
   renderCallUI();
-  rm.on(LK.RoomEvent.TrackSubscribed, (track, pub, p) => { CALL.hadPeer = true; attachRemote(track, p); });
+  if (outgoing) startRing('back');   // ringback while we wait for them to answer
+  rm.on(LK.RoomEvent.TrackSubscribed, (track, pub, p) => { CALL.hadPeer = true; stopRing(); attachRemote(track, p); });
   rm.on(LK.RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach(el => el.remove()));
   rm.on(LK.RoomEvent.LocalTrackPublished, (pub) => { if (pub.kind === 'video' && pub.track) attachLocalVideo(pub.track); });
-  rm.on(LK.RoomEvent.ParticipantConnected, () => { CALL.hadPeer = true; updateCallStatus(); });
+  rm.on(LK.RoomEvent.ParticipantConnected, () => { CALL.hadPeer = true; stopRing(); updateCallStatus(); });
   rm.on(LK.RoomEvent.ParticipantDisconnected, (p) => { removeTile('p_' + p.identity); updateCallStatus(); });
   rm.on(LK.RoomEvent.Disconnected, () => endCall(false));
   try {
@@ -352,6 +354,7 @@ async function toggleCam() {
 }
 function endCall(signal) {
   const room = CALL.roomName, hadPeer = CALL.hadPeer;
+  stopRing();
   try { if (CALL.room) CALL.room.disconnect(); } catch { /* */ }
   if (signal && room) { try { api('/call/signal', { method: 'POST', body: JSON.stringify({ room, type: hadPeer ? 'end' : 'cancel' }) }); } catch { /* */ } }
   const o = document.getElementById('callOverlay'); if (o) o.remove();
@@ -381,16 +384,35 @@ function onCallSignal(d) {
   }
   refreshMissedCalls();
 }
-let _ring = null;
-function startRingtone() {
-  try {
-    stopRingtone(); const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    _ring = { ctx, t: null };
-    const beep = () => { const o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'sine'; o.frequency.value = 520; g.gain.value = 0.0001; o.connect(g); g.connect(ctx.destination); const now = ctx.currentTime; g.gain.exponentialRampToValueAtTime(0.15, now + 0.05); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.5); o.start(now); o.stop(now + 0.55); };
-    beep(); _ring.t = setInterval(beep, 1600);
-  } catch { /* audio may be blocked — banner + push still alert */ }
+// ── Call tones (ringtone for the receiver, ringback for the caller) ──────────
+// Browsers block audio not started by a user gesture, so keep ONE shared AudioContext
+// unlocked on the first tap/keypress; then an incoming ring (a stream event, not a
+// click) can play. (iOS silent switch still mutes WebAudio — OS push covers that.)
+let _ac = null;
+function getAC() {
+  try { if (!_ac) _ac = new (window.AudioContext || window.webkitAudioContext)(); } catch { return null; }
+  if (_ac && _ac.state === 'suspended') _ac.resume().catch(() => {});
+  return _ac;
 }
-function stopRingtone() { if (_ring) { try { clearInterval(_ring.t); _ring.ctx.close(); } catch { /* */ } _ring = null; } }
+function unlockAudio() {
+  const c = getAC(); if (!c) return;
+  c.resume().catch(() => {});
+  try { const o = c.createOscillator(), g = c.createGain(); g.gain.value = 0.00001; o.connect(g); g.connect(c.destination); o.start(); o.stop(c.currentTime + 0.02); } catch { /* */ }
+}
+document.addEventListener('pointerdown', unlockAudio, { passive: true });
+document.addEventListener('keydown', unlockAudio);
+let _ringTimer = null, _ringMode = null;
+function startRing(mode) {
+  if (_ringMode === mode) return;
+  stopRing(); _ringMode = mode;
+  const tone = (freq, at, dur) => { const c = getAC(); if (!c) return; try { const o = c.createOscillator(), g = c.createGain(); o.type = 'sine'; o.frequency.value = freq; g.gain.value = 0.0001; o.connect(g); g.connect(c.destination); const s = c.currentTime + at; g.gain.exponentialRampToValueAtTime(0.22, s + 0.04); g.gain.exponentialRampToValueAtTime(0.0001, s + dur); o.start(s); o.stop(s + dur + 0.03); } catch { /* */ } };
+  const cycle = () => { if (mode === 'in') { tone(660, 0, 0.4); tone(660, 0.55, 0.4); } else { tone(440, 0, 1.0); } };
+  getAC(); cycle();
+  _ringTimer = setInterval(cycle, mode === 'in' ? 2000 : 3200);
+}
+function stopRing() { if (_ringTimer) { clearInterval(_ringTimer); _ringTimer = null; } _ringMode = null; }
+function startRingtone() { startRing('in'); }
+function stopRingtone() { stopRing(); }
 async function refreshMissedCalls() {
   try { S.missedCalls = (await api('/call/missed-count')).count || 0; } catch { S.missedCalls = 0; }
   if (S.view === 'messages') renderNav();
