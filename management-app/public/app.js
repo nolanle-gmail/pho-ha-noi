@@ -10131,13 +10131,27 @@ async function renderChatGroup(silent) {
     try {
       const g = await api(`/chat/groups/${gid}`);
       const mng = g.can_manage && g.is_active;
+      // Leadership can tie this group to a location — a store's time-off requests then
+      // also post here. One group per location.
+      const locPicker = g.can_bind_location ? `<div class="section" style="margin:.4rem 0">
+        <label class="fld-label" style="margin:0">📍 Location channel</label>
+        <select id="cgLocBind" class="fld" style="margin:.25rem 0 .15rem">
+          <option value="">— not a location channel —</option>
+          ${(g.locations || []).map(l => `<option value="${l.id}"${String(l.id) === String(g.location_id) ? ' selected' : ''}>${esc(shortLoc(l.name))}</option>`).join('')}
+        </select>
+        <div class="muted" style="font-size:.75rem">Time-off requests for the chosen location are also posted in this group.</div>
+      </div>` : '';
       el.innerHTML = `<div class="section" style="margin:.4rem 0">
         <div class="row-between"><strong>${g.members.length} member${g.members.length > 1 ? 's' : ''}</strong>${mng ? '<button class="btn sm ghost" id="cgAddMem">＋ Add members</button>' : ''}</div>
         <div class="cg-chips">${g.members.map(u => `<span class="cg-chip">${esc(u.name)} <span class="muted" style="font-size:.75rem">${esc(roleLabel(u.role))}</span>${mng ? ` <button class="cg-chip-x" data-rmmem="${u.id}" title="Remove ${esc(u.name)}">✕</button>` : ''}</span>`).join('')}</div>
-      </div>`;
+      </div>${locPicker}`;
       el.classList.remove('hidden');
       el.querySelectorAll('[data-rmmem]').forEach(b => b.onclick = () => removeChatMember(gid, b.dataset.rmmem));
       if ($('cgAddMem')) $('cgAddMem').onclick = () => openAddChatMembers(gid, g.members.map(m => m.id));
+      if ($('cgLocBind')) $('cgLocBind').onchange = async (e) => {
+        try { await api(`/chat/groups/${gid}/location`, { method: 'PUT', body: JSON.stringify({ location_id: e.target.value || null }) }); toast(e.target.value ? 'Location channel set' : 'Location channel cleared'); }
+        catch (err) { toast(err.message, true); }
+      };
     } catch (e) { toast(e.message, true); }
   };
   if ($('chatDelete')) $('chatDelete').onclick = async () => {

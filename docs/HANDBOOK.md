@@ -1,6 +1,6 @@
 # Phở Hà Nội — Platform Handbook
 
-_Last updated: December 11, 2026_
+_Last updated: December 14, 2026_
 
 One reference for the whole system: how the apps fit together, the full back-end
 database design, the day-to-day workflows, and a role-by-role guide you can hand
@@ -3152,13 +3152,22 @@ can still set a PTO day directly on the schedule via the shift editor.)
   day of a set number of **hours**), and an optional **reason**. Approved Sick Leave counts
   as paid leave; approved Unpaid Time Off is shown on the schedule but **not** paid.
   Submitted requests, with their status, list under **My time-off requests** right there.
-- **Who gets pinged on submit** — a new request **messages** (a) the **local
-  managers/leads at the requester's own store** (active Manager / Assistant Manager /
-  Shift Lead / Kitchen Lead), plus (b) **everyone in HR** and (c) the named admin
-  **Dung Nguyen** — org-level oversight across all stores (added 2026-12-06). All-location
-  leaders beyond those (owner / other admins / GM / Regional) are **not** pinged per
-  request — they review from the Requests tab. The extra org recipients are set in
-  `routes/schedule.js` (`extraApprovers()` — HR role + `EXTRA_APPROVER_ADMINS` by name).
+- **Who gets pinged on submit** — a new request **messages** (a) the **managers/leads of
+  the requester's store** (active Manager / Assistant Manager / Shift Lead / Kitchen Lead),
+  matched on **where they work, not just their home store** — a manager/lead whose home is
+  elsewhere but who **also works at this location** (an also-works-at link) gets it too, so
+  someone managing two stores receives both stores' requests (2026-12-13); plus (b)
+  **everyone in HR** and (c) the named admin **Dung Nguyen** — org-level oversight across
+  all stores (added 2026-12-06). All-location leaders beyond those (owner / other admins /
+  GM / Regional) are **not** pinged per request — they review from the Requests tab. The
+  org recipients are set in `routes/schedule.js` (`extraApprovers()` — HR role +
+  `EXTRA_APPROVER_ADMINS` by name); the store-leaders query is `requestApprovers()`.
+- **Also posted to the store's group chat** — if a location has a designated **staff
+  channel** (set per group from its member panel → **📍 Location channel**, leadership
+  only; `chat_groups.location_id`), the request is **also posted there** (name + type +
+  dates only — the reason stays private), so e.g. a San Jose request also lands in **SAN
+  JOSE - ALL STAFF** (2026-12-13). Existing per-store "all staff" groups are auto-bound once
+  by matching the store's city in the group name; leadership can re-point any binding.
 - **Reviewing** — every request lands in a **📋 Requests** tab under **Messages**, shown
   to anyone with the **`manage`** capability (manager / owner / HR / GM / shift-lead). It
   is **scoped**: a store's managers and shift-leads see their own location's requests;

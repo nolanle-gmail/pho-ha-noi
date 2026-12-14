@@ -1947,7 +1947,31 @@ function migrate() {
     // PERF: the Day Tasks board (polled every 10 s) and the assignment lookups filter
     // task_assignments by (location_id, task_date); it had no index, so each poll scanned it.
     `CREATE INDEX IF NOT EXISTS idx_task_assign_loc_date ON task_assignments(location_id, task_date)`,
+    // A chat group can be designated a location's staff channel, so a store's time-off
+    // requests are also posted into it. Nullable: most groups aren't a location channel.
+    `ALTER TABLE chat_groups ADD COLUMN location_id INTEGER REFERENCES locations(id)`,
   ]) { try { db.exec(stmt); } catch { /* column already exists */ } }
+  // One-time auto-bind: tie each location's "all staff" group chat to its location so
+  // time-off requests post there (routes/schedule.js). Match a group whose name contains
+  // the location's city, but only when EXACTLY ONE active group matches — ambiguous or
+  // no match is left unbound (a manager sets it from the group's member panel). Runs only
+  // until the first binding exists, so a later manual change (or clearing one) is never
+  // overwritten on the next boot.
+  try {
+    const anyBound = db.prepare(`SELECT COUNT(*) c FROM chat_groups WHERE location_id IS NOT NULL`).get().c;
+    if (!anyBound) {
+      const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const groups = db.prepare(`SELECT id, name FROM chat_groups WHERE is_active=1`).all().map(g => ({ id: g.id, n: norm(g.name) }));
+      if (groups.length) {
+        for (const loc of db.prepare(`SELECT id, name FROM locations`).all()) {
+          const city = norm(String(loc.name).split(/[—–-]/).pop());     // "Pho Ha Noi — San Jose" → "san jose"
+          if (!city) continue;
+          const matches = groups.filter(g => g.n.includes(city));
+          if (matches.length === 1) db.prepare(`UPDATE chat_groups SET location_id=? WHERE id=?`).run(loc.id, matches[0].id);
+        }
+      }
+    }
+  } catch { /* chat_groups not present yet */ }
   // Backfill: existing distribution orders — and existing CK tasks/shifts — predate warehouses.
   try {
     const ck = db.prepare(`SELECT id FROM locations WHERE type='central_kitchen' LIMIT 1`).get();

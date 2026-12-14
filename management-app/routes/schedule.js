@@ -6,6 +6,7 @@ const db = require('../db/database');
 const { verifyToken, requireRole, ROLES, seesAllLocations, userSeesAll, userCanAccessLocation, roleScope, roleHasCap } = require('../lib/auth');
 const { auditLog } = require('../lib/audit');
 const { notify } = require('./messages');
+const { postToGroup } = require('../lib/chatpost');
 const { localDate, DEFAULT_TZ } = require('../lib/tz');
 const locTz = (locId) => (db.prepare(`SELECT timezone FROM locations WHERE id=?`).get(locId) || {}).timezone || DEFAULT_TZ;
 
@@ -122,10 +123,25 @@ const LEAVE_REQUEST_KINDS = ['sick', 'leave', 'vacation']; // 'vacation' kept fo
 const MAX_LEAVE_DAYS = 60;
 // Location-scoped leaders to ping when a request lands (all-location leadership
 // review from the Requests tab instead, so they aren't pinged per store).
+// A manager/lead who works at this store is pinged whether it's their HOME store or
+// a store they ALSO work at (staff_locations) — so e.g. a manager based in Cupertino
+// who also works Milpitas gets Milpitas requests too.
 function requestApprovers(locId) {
   if (!locId) return [];
-  return db.prepare(`SELECT id, role FROM users WHERE is_active=1 AND location_id=?`).all(locId)
+  return db.prepare(`
+    SELECT u.id, u.role FROM users u
+    WHERE u.is_active=1 AND (
+      u.location_id=?
+      OR EXISTS (SELECT 1 FROM staff_locations sl WHERE sl.user_id=u.id AND sl.location_id=?)
+    )`).all(locId, locId)
     .filter(u => roleHasCap(u.role, 'manage') && !seesAllLocations(u.role)).map(u => u.id);
+}
+// The chat group designated as a location's staff channel (chat_groups.location_id),
+// so a store's time-off requests are also posted there. Null when none is set.
+function locationChatGroup(locId) {
+  if (!locId) return null;
+  const g = db.prepare(`SELECT id FROM chat_groups WHERE is_active=1 AND location_id=? ORDER BY id LIMIT 1`).get(locId);
+  return g ? g.id : null;
 }
 // Org-level people who ALSO get pinged on every time-off request (across all stores),
 // on top of the requester's local managers — owner's request (2026-12-06): everyone in
@@ -167,6 +183,12 @@ router.post('/leave-requests', svcKeyOrJwt, (req, res) => {
   const recipients = new Set([...requestApprovers(u.location_id), ...extraApprovers()]);
   for (const mgr of recipients) {
     try { notify(u.id, mgr, 'Time-off request', `${u.name} requested ${LEAVE_LABEL[kind]} for ${span}. Review it under Messages → Requests.`); } catch { /* */ }
+  }
+  // Also drop a note in this store's staff channel (if one is designated), so the
+  // location's team sees it. Name + type + dates only — no reason (kept private).
+  const gid = locationChatGroup(u.location_id);
+  if (gid) {
+    try { postToGroup({ groupId: gid, senderId: u.id, body: `📅 Time-off request — ${u.name} requested ${LEAVE_LABEL[kind]} for ${span}. Managers/leads: review under Messages → Requests.` }); } catch { /* best-effort */ }
   }
   res.json({ success: true, id: r.lastInsertRowid });
 });

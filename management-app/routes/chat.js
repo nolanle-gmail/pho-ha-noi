@@ -118,7 +118,12 @@ router.get('/groups/:id', (req, res) => {
   const member = isMember(g.id, req.user.id);
   if (!member && !isAudit(req.user.role)) return res.status(403).json({ error: 'Not a member of this group.' });
   const members = db.prepare(`SELECT u.id, u.name, u.role FROM chat_group_members m JOIN users u ON u.id=m.user_id WHERE m.group_id=? ORDER BY u.name`).all(g.id);
-  res.json({ id: g.id, name: g.name, is_active: !!g.is_active, created_by: g.created_by, member, is_audit: !member && isAudit(req.user.role), can_delete: CAN_DELETE.includes(req.user.role), can_manage: canManageGroup(req.user, g), members });
+  // A group can be a location's staff channel (time-off requests post there). Only
+  // leadership may change the binding, so only they get the location list to pick from.
+  const canBindLocation = isAudit(req.user.role);
+  const locName = g.location_id ? (db.prepare(`SELECT name FROM locations WHERE id=?`).get(g.location_id) || {}).name : null;
+  const locations = canBindLocation ? db.prepare(`SELECT id, name FROM locations WHERE COALESCE(status,'active')<>'archived' ORDER BY name`).all() : undefined;
+  res.json({ id: g.id, name: g.name, is_active: !!g.is_active, created_by: g.created_by, member, is_audit: !member && isAudit(req.user.role), can_delete: CAN_DELETE.includes(req.user.role), can_manage: canManageGroup(req.user, g), members, location_id: g.location_id || null, location_name: locName, can_bind_location: canBindLocation, locations });
 });
 
 // A group's messages (oldest first). Members, or leadership for audit. Opening as a
@@ -288,6 +293,20 @@ router.delete('/groups/:id/members/:uid', (req, res) => {
   // Notify remaining members and the removed person (so their lists refresh).
   try { emitChat({ group_id: g.id, member_ids: [...memberIds, uid], sender_id: req.user.id }); } catch { /* best-effort */ }
   res.json({ success: true, id: g.id, member_count: memberIds.length });
+});
+
+// Designate (or clear) this group as a location's staff channel — leadership only.
+// A store's time-off requests get posted into its channel (routes/schedule.js). One
+// channel per location: binding here clears any other group tied to that location.
+router.put('/groups/:id/location', (req, res) => {
+  if (!isAudit(req.user.role)) return res.status(403).json({ error: 'Only leadership can set a group’s location channel.' });
+  const g = db.prepare(`SELECT id FROM chat_groups WHERE id=? AND is_active=1`).get(req.params.id);
+  if (!g) return res.status(404).json({ error: 'Group not found.' });
+  let locId = parseInt(req.body && req.body.location_id, 10) || null;
+  if (locId && !db.prepare(`SELECT 1 FROM locations WHERE id=?`).get(locId)) return res.status(400).json({ error: 'Unknown location.' });
+  if (locId) db.prepare(`UPDATE chat_groups SET location_id=NULL WHERE location_id=? AND id<>?`).run(locId, g.id);
+  db.prepare(`UPDATE chat_groups SET location_id=? WHERE id=?`).run(locId, g.id);
+  res.json({ success: true, id: Number(g.id), location_id: locId });
 });
 
 // Deactivate a group (owner/admin). Messages are retained for audit.
