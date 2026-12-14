@@ -126,15 +126,22 @@ const MAX_LEAVE_DAYS = 60;
 // A manager/lead who works at this store is pinged whether it's their HOME store or
 // a store they ALSO work at (staff_locations) — so e.g. a manager based in Cupertino
 // who also works Milpitas gets Milpitas requests too.
+// Recipients = anyone at this store who EITHER carries the location-scoped `manage`
+// cap (Manager / Assistant Manager / Kitchen Manager) OR has a lead job title (Shift
+// Lead / Kitchen Lead), since shift leads are tracked by TITLE and their role may not
+// carry the manage cap — the owner wants every shift lead pinged for their store.
+const isLeadTitle = (t) => /lead/i.test(String(t || ''));
 function requestApprovers(locId) {
   if (!locId) return [];
   return db.prepare(`
-    SELECT u.id, u.role FROM users u
+    SELECT u.id, u.role, COALESCE(sp.job_title,'') AS job_title
+    FROM users u LEFT JOIN staff_profiles sp ON sp.user_id=u.id
     WHERE u.is_active=1 AND (
       u.location_id=?
       OR EXISTS (SELECT 1 FROM staff_locations sl WHERE sl.user_id=u.id AND sl.location_id=?)
     )`).all(locId, locId)
-    .filter(u => roleHasCap(u.role, 'manage') && !seesAllLocations(u.role)).map(u => u.id);
+    .filter(u => !seesAllLocations(u.role) && (roleHasCap(u.role, 'manage') || isLeadTitle(u.job_title)))
+    .map(u => u.id);
 }
 // The chat group designated as a location's staff channel (chat_groups.location_id),
 // so a store's time-off requests are also posted there. Null when none is set.

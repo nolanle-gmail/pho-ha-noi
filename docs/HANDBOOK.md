@@ -3153,10 +3153,13 @@ can still set a PTO day directly on the schedule via the shift editor.)
   as paid leave; approved Unpaid Time Off is shown on the schedule but **not** paid.
   Submitted requests, with their status, list under **My time-off requests** right there.
 - **Who gets pinged on submit** — a new request **messages** (a) the **managers/leads of
-  the requester's store** (active Manager / Assistant Manager / Shift Lead / Kitchen Lead),
-  matched on **where they work, not just their home store** — a manager/lead whose home is
-  elsewhere but who **also works at this location** (an also-works-at link) gets it too, so
-  someone managing two stores receives both stores' requests (2026-12-13); plus (b)
+  the requester's store** — anyone with the location `manage` cap (Manager / Assistant
+  Manager / Kitchen Manager) **or a lead job title** (Shift Lead / Kitchen Lead), the latter
+  matched **by title** so every shift lead is included even if their role doesn't carry the
+  manage cap (2026-12-13); matched on **where they work, not just their home store** — a
+  manager/lead whose home is elsewhere but who **also works at this location** (an
+  also-works-at link) gets it too, so someone working two stores receives both stores'
+  requests (2026-12-13); plus (b)
   **everyone in HR** and (c) the named admin **Dung Nguyen** — org-level oversight across
   all stores (added 2026-12-06). All-location leaders beyond those (owner / other admins /
   GM / Regional) are **not** pinged per request — they review from the Requests tab. The
