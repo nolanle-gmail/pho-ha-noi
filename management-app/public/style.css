@@ -443,7 +443,10 @@ input:focus, select:focus { outline: none; border-color: var(--gold); box-shadow
 .hamburger { display: none; background: transparent; border: none; font-size: 1.3rem; color: var(--ink); }
 .who { color: var(--muted); }
 
-.tabs { display: flex; gap: .25rem; background: var(--red); padding: 0 1rem; overflow-x: auto; }
+/* The tab bar freezes right under the sticky topbar, so you can switch tabs while
+   scrolled down a long inbox / chat without scrolling back up. --topbar-h is the
+   measured topbar height (syncTopbarHeight in app.js). */
+.tabs { display: flex; gap: .25rem; background: var(--red); padding: 0 1rem; overflow-x: auto; position: sticky; top: var(--topbar-h, 52px); z-index: 19; }
 .tabs button {
   background: transparent; border: none; color: #fecaca; padding: .75rem 1rem; font-weight: 600;
   font-size: .86rem; border-bottom: 3px solid transparent; white-space: nowrap;

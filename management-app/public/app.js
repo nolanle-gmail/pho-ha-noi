@@ -663,6 +663,7 @@ function showSection(section) {
   const isWarehouse = section === 'warehouse';
   $('tabs').classList.toggle('hidden', !(isInv || isStaff || isReports || isMessages || isCentral || isWarehouse));
   $('locPicker').classList.toggle('hidden', !(isInv && roleScopeOf(S.user.role) === 'all'));
+  syncTopbarHeight();   // keep the sticky tab bar aligned under the topbar
   $('view').innerHTML = '<div class="empty">Loading…</div>';
   if (SVC.timer && section !== 'service') { clearInterval(SVC.timer); SVC.timer = null; }
   if (SVC.es && section !== 'service') { SVC.es.close(); SVC.es = null; SVC.esLoc = undefined; SVC.live = ''; }
@@ -4786,17 +4787,26 @@ async function renderLocSchedule() {
 // Pin the schedule's controls + day-header row while the staff list scrolls (see
 // renderLocSchedule). Measures the app topbar + the sticky controls so the sticky offsets
 // land exactly beneath them; set as CSS vars the stylesheet consumes.
+// The tab bar is sticky right under the topbar, so expose the topbar height as a CSS
+// var for `.tabs { top: var(--topbar-h) }`.
+function syncTopbarHeight() {
+  const bar = document.querySelector('.topbar');
+  if (bar && bar.offsetHeight) document.documentElement.style.setProperty('--topbar-h', Math.round(bar.getBoundingClientRect().height) + 'px');
+}
 function fitSchedSticky() {
   const host = document.getElementById('locBody'); if (!host) return;
   const top = host.querySelector('.sched-sticky-top'); if (!top) return;
   const bar = document.querySelector('.topbar');
   const tbH = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+  // The tab bar is now sticky too, so the schedule's own sticky rows sit below BOTH.
+  const tabsEl = document.querySelector('.tabs:not(.hidden)');
+  const tabsH = tabsEl ? Math.round(tabsEl.getBoundingClientRect().height) : 0;
   const stH = Math.round(top.getBoundingClientRect().height);
   const root = document.documentElement;
-  root.style.setProperty('--sched-chrome-top', tbH + 'px');
-  root.style.setProperty('--sched-head-top', (tbH + stH) + 'px');
+  root.style.setProperty('--sched-chrome-top', (tbH + tabsH) + 'px');
+  root.style.setProperty('--sched-head-top', (tbH + tabsH + stH) + 'px');
 }
-window.addEventListener('resize', () => { try { fitSchedSticky(); } catch { /* not on schedule */ } });
+window.addEventListener('resize', () => { try { syncTopbarHeight(); } catch { /* */ } try { fitSchedSticky(); } catch { /* not on schedule */ } });
 
 // Month view — a calendar of the location's schedule: each day shows how many staff
 // are scheduled and the total hours (a light per-day roll-up from /schedule/month).
