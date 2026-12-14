@@ -3905,7 +3905,7 @@ async function renderLocStaff() {
   $('locBody').innerHTML = `
     <p class="sub" style="color:var(--muted);margin-top:0">Roster for this location — staff based here plus anyone who also works here${visiting ? ` (<strong>${visiting}</strong> also cover another store)` : ''}. Set a person's stores in the Staff section.</p>
     <div class="table-wrap"><table><thead><tr><th>Name</th><th>Code</th><th>Email</th><th>Role</th><th>Status</th></tr></thead><tbody>
-      ${staff.length ? staff.map(u => `<tr><td><strong>${esc(u.name)}</strong>${u.is_home ? '' : ` <span class="badge blue" title="Home store: ${esc(u.home_location || '—')}">also works here</span>`}</td><td class="mono">${esc(u.employee_code || '—')}</td><td class="mono">${esc(u.email)}</td><td><span class="badge ${ROLE_CHIP[u.role] || 'gray'}">${esc(roleLabel(u.role))}</span></td><td>${u.is_active ? '<span class="badge ok">Active</span>' : '<span class="badge out">Inactive</span>'}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">No staff assigned to this location yet.</td></tr>'}
+      ${staff.length ? staff.map(u => `<tr><td>${presenceDot(u.id)}<strong>${esc(u.name)}</strong>${u.is_home ? '' : ` <span class="badge blue" title="Home store: ${esc(u.home_location || '—')}">also works here</span>`}</td><td class="mono">${esc(u.employee_code || '—')}</td><td class="mono">${esc(u.email)}</td><td><span class="badge ${ROLE_CHIP[u.role] || 'gray'}">${esc(roleLabel(u.role))}</span></td><td>${u.is_active ? '<span class="badge ok">Active</span>' : '<span class="badge out">Inactive</span>'}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">No staff assigned to this location yet.</td></tr>'}
     </tbody></table></div>`;
 }
 
@@ -9492,7 +9492,7 @@ async function renderSmsBlast() {
     const list = $('smRecipList');
     if (!q) { list.classList.add('hidden'); list.innerHTML = ''; return; }
     const m = textable.filter(u => !picked.has(u.id) && wPrefix(u.name, q)).slice(0, 40);
-    list.innerHTML = m.length ? m.map(u => `<button type="button" class="recip-item" data-add="${u.id}">${esc(u.name)} <span class="recip-role">${esc(roleLabel(u.role))}${u.location_name ? ' · ' + esc(shortLoc(u.location_name)) : ''}</span></button>`).join('') : '<div class="recip-none">No one with a phone matches that name.</div>';
+    list.innerHTML = m.length ? m.map(u => `<button type="button" class="recip-item" data-add="${u.id}">${presenceDot(u.id)}${esc(u.name)} <span class="recip-role">${esc(roleLabel(u.role))}${u.location_name ? ' · ' + esc(shortLoc(u.location_name)) : ''}</span></button>`).join('') : '<div class="recip-none">No one with a phone matches that name.</div>';
     list.classList.remove('hidden');
     list.querySelectorAll('[data-add]').forEach(b => b.onclick = () => { const u = textable.find(x => x.id == b.dataset.add); if (u) picked.set(u.id, u); drawChips(); $('smRecipSearch').value = ''; drawList(''); $('smRecipSearch').focus(); });
   };
@@ -10024,7 +10024,7 @@ async function renderCompose() {
     const list = $('cRecipList');
     if (!q) { list.classList.add('hidden'); list.innerHTML = ''; return; }
     const m = recips.filter(u => !picked.has(u.id) && wPrefix(u.name, q)).slice(0, 40);
-    list.innerHTML = m.length ? m.map(u => `<button type="button" class="recip-item" data-add="${u.id}">${esc(u.name)} <span class="recip-role">${esc(roleLabel(u.role))}${u.location ? ' · ' + esc(shortLoc(u.location)) : ''}</span></button>`).join('') : '<div class="recip-none">No one matches that name.</div>';
+    list.innerHTML = m.length ? m.map(u => `<button type="button" class="recip-item" data-add="${u.id}">${presenceDot(u.id)}${esc(u.name)} <span class="recip-role">${esc(roleLabel(u.role))}${u.location ? ' · ' + esc(shortLoc(u.location)) : ''}</span></button>`).join('') : '<div class="recip-none">No one matches that name.</div>';
     list.classList.remove('hidden');
     list.querySelectorAll('[data-add]').forEach(b => b.onclick = () => { const u = recips.find(x => x.id == b.dataset.add); if (u) picked.set(u.id, u); drawChips(); $('cRecipSearch').value = ''; drawList(''); $('cRecipSearch').focus(); });
   };
@@ -10284,7 +10284,7 @@ async function openNewChatGroup() {
     const list = $('cgList');
     if (!q) { list.classList.add('hidden'); list.innerHTML = ''; return; }
     const m = recips.filter(u => !picked.has(u.id) && wPrefix(u.name, q)).slice(0, 40);
-    list.innerHTML = m.length ? m.map(u => `<button type="button" class="recip-item" data-add="${u.id}">${esc(u.name)} <span class="recip-role">${esc(roleLabel(u.role))}${u.location ? ' · ' + esc(shortLoc(u.location)) : ''}</span></button>`).join('') : '<div class="recip-none">No one matches that name.</div>';
+    list.innerHTML = m.length ? m.map(u => `<button type="button" class="recip-item" data-add="${u.id}">${presenceDot(u.id)}${esc(u.name)} <span class="recip-role">${esc(roleLabel(u.role))}${u.location ? ' · ' + esc(shortLoc(u.location)) : ''}</span></button>`).join('') : '<div class="recip-none">No one matches that name.</div>';
     list.classList.remove('hidden');
     list.querySelectorAll('[data-add]').forEach(b => b.onclick = () => { const u = byId.get(parseInt(b.dataset.add, 10)); if (u) picked.set(u.id, u); drawChips(); $('cgSearch').value = ''; drawList(''); $('cgSearch').focus(); });
   };
@@ -10355,7 +10355,7 @@ async function openAddChatMembers(gid, existingIds) {
     const list = $('amList');
     if (!q) { list.classList.add('hidden'); list.innerHTML = ''; return; }
     const m = candidates.filter(u => !picked.has(u.id) && wPrefix(u.name, q)).slice(0, 40);
-    list.innerHTML = m.length ? m.map(u => `<button type="button" class="recip-item" data-add="${u.id}">${esc(u.name)} <span class="recip-role">${esc(roleLabel(u.role))}${u.location ? ' · ' + esc(shortLoc(u.location)) : ''}</span></button>`).join('') : '<div class="recip-none">No one matches that name.</div>';
+    list.innerHTML = m.length ? m.map(u => `<button type="button" class="recip-item" data-add="${u.id}">${presenceDot(u.id)}${esc(u.name)} <span class="recip-role">${esc(roleLabel(u.role))}${u.location ? ' · ' + esc(shortLoc(u.location)) : ''}</span></button>`).join('') : '<div class="recip-none">No one matches that name.</div>';
     list.classList.remove('hidden');
     list.querySelectorAll('[data-add]').forEach(b => b.onclick = () => { const u = byId.get(parseInt(b.dataset.add, 10)); if (u) picked.set(u.id, u); drawChips(); $('amSearch').value = ''; drawList(''); $('amSearch').focus(); });
   };

@@ -216,6 +216,28 @@ function setStaffLive(state) {
   el.classList.toggle('hidden', !state || !LIVE_VIEWS.includes(S.view));
 }
 
+// ── Presence (who's online) ───────────────────────────────────────────────
+// Mirrors the console: a live set of online user ids, seeded from /presence and
+// kept current by 'presence' events on the shared stream, painting a dot next to
+// a person wherever they appear. "Online" = the app is actively connected.
+const PRESENCE = new Set();
+async function seedPresence() {
+  try { const r = await api('/messages/presence'); PRESENCE.clear(); (r.online || []).forEach(id => PRESENCE.add(Number(id))); repaintPresence(); } catch { /* best-effort */ }
+}
+function applyPresenceChanges(changes) {
+  (changes || []).forEach(c => { if (c.online) PRESENCE.add(Number(c.user_id)); else PRESENCE.delete(Number(c.user_id)); });
+  repaintPresence();
+}
+const isUserOnline = (id) => PRESENCE.has(Number(id));
+const presenceDot = (id) => `<span class="pres-dot ${isUserOnline(id) ? 'on' : 'off'}" data-presence="${id}" title="${isUserOnline(id) ? 'Online' : 'Offline'}"></span>`;
+function repaintPresence() {
+  document.querySelectorAll('[data-presence]').forEach(el => {
+    const on = isUserOnline(el.dataset.presence);
+    el.classList.toggle('on', on); el.classList.toggle('off', !on);
+    el.title = on ? 'Online' : 'Offline';
+  });
+}
+
 // One SSE connection carries both this app's waitlist events and the Management
 // app's visit events (forwarded server-side), so any change lands sub-second.
 function setupStaffStream() {
@@ -228,11 +250,12 @@ function setupStaffStream() {
   const es = new EventSource(`/api/stream?token=${encodeURIComponent(token)}${loc ? `&location_id=${encodeURIComponent(loc)}` : ''}`);
   STAFF_ES = es;
   setStaffLive('connecting');
-  es.onopen = () => setStaffLive('live');
+  es.onopen = () => { setStaffLive('live'); seedPresence(); };   // (re)seed presence on connect
   es.onmessage = (e) => {
     setStaffLive('live');   // any event means the pipe is healthy
     let d = null; try { d = JSON.parse(e.data); } catch { /* comment/heartbeat */ }
     const type = d && d.type;
+    if (type === 'presence') { applyPresenceChanges(d.changes); return; }   // online/offline flip → repaint dots
     if (type === 'alert') { NAG.alert = Date.now(); showAlertPopup(d.alert); refreshAlertCount(); if (S.view === 'alerts') renderAlerts(); return; }   // urgent floor ping → pop up + badge/list
     if (type === 'alert_ack') { toast(`✓ ${d.user_name || 'Someone'} ${d.completed ? 'marked it done' : 'is on it'}`); return; }  // recipient acked/completed (I'm the sender)
     if (type === 'message') {   // a message arrived for me → badge + pop-up notification
@@ -609,7 +632,7 @@ async function renderChatGroupView(silent) {
       const mng = g.can_manage && g.is_active;
       el.innerHTML = `<div style="padding:.4rem 0">
         <div class="section-head" style="margin:0 0 .3rem"><strong>${g.members.length} member${g.members.length > 1 ? 's' : ''}</strong>${mng ? '<button class="btn ghost" id="cgAddMem">＋ Add</button>' : ''}</div>
-        <div class="cg-chips">${g.members.map(u => `<span class="cg-chip">${esc(u.name)}${mng ? ` <button class="cg-chip-x" data-rmmem="${u.id}" title="Remove">✕</button>` : ''}</span>`).join('')}</div>
+        <div class="cg-chips">${g.members.map(u => `<span class="cg-chip">${presenceDot(u.id)}${esc(u.name)}${mng ? ` <button class="cg-chip-x" data-rmmem="${u.id}" title="Remove">✕</button>` : ''}</span>`).join('')}</div>
       </div>`;
       el.classList.remove('hidden');
       el.querySelectorAll('[data-rmmem]').forEach(b => b.onclick = () => removeChatMember(gid, b.dataset.rmmem));
@@ -1017,7 +1040,7 @@ async function composeModal() {
     const list = $('mRecipList');
     if (!q) { list.classList.add('hidden'); list.innerHTML = ''; return; }
     const m = recips.filter(u => !picked.has(u.id) && wPrefix(u.name, q)).slice(0, 40);
-    list.innerHTML = m.length ? m.map(u => `<button type="button" class="recip-item" data-add="${u.id}">${esc(u.name)} <span class="recip-role">${esc(roleWord(u.role))}${u.location ? ' · ' + esc(u.location.replace('Pho Ha Noi — ', '')) : ''}</span></button>`).join('') : '<div class="recip-none">No one matches that name.</div>';
+    list.innerHTML = m.length ? m.map(u => `<button type="button" class="recip-item" data-add="${u.id}">${presenceDot(u.id)}${esc(u.name)} <span class="recip-role">${esc(roleWord(u.role))}${u.location ? ' · ' + esc(u.location.replace('Pho Ha Noi — ', '')) : ''}</span></button>`).join('') : '<div class="recip-none">No one matches that name.</div>';
     list.classList.remove('hidden');
     list.querySelectorAll('[data-add]').forEach(b => b.onclick = () => { const u = recips.find(x => x.id == b.dataset.add); if (u) picked.set(u.id, u); drawChips(); $('mPersonSearch').value = ''; drawList(''); $('mPersonSearch').focus(); });
   };

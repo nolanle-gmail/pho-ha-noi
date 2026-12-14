@@ -60,6 +60,9 @@ async function fwd(req, res, method, path, body) {
 }
 
 router.get('/recipients', (req, res) => fwd(req, res, 'GET', '/recipients'));
+// Presence (who's online) — ids feed for dots, plus the manager roster.
+router.get('/presence', (req, res) => fwd(req, res, 'GET', '/presence'));
+router.get('/presence/roster', (req, res) => fwd(req, res, 'GET', '/presence/roster'));
 router.get('/unread-count', (req, res) => fwd(req, res, 'GET', '/unread-count'));
 router.get('/inbox', (req, res) => fwd(req, res, 'GET', '/inbox' + (req.query.archived === '1' ? '?archived=1' : '')));
 router.get('/sent', (req, res) => fwd(req, res, 'GET', '/sent'));
