@@ -3172,10 +3172,15 @@ can still set a PTO day directly on the schedule via the shift editor.)
   JOSE - ALL STAFF** (2026-12-13). Existing per-store "all staff" groups are auto-bound once
   by matching the store's city in the group name; leadership can re-point any binding.
 - **Reviewing** — every request lands in a **📋 Requests** tab under **Messages**, shown
-  to anyone with the **`manage`** capability (manager / owner / HR / GM / shift-lead). It
-  is **scoped**: a store's managers and shift-leads see their own location's requests;
-  all-location leadership (owner / admin / HR / GM) sees every store. A badge shows the
-  pending count. Filter by Pending / Approved / Rejected / All.
+  to **managers** (the `manage` cap) **and shift leads** — the latter matched **by job
+  title** (Shift Lead / Kitchen Lead), so a lead can review and approve even if their role
+  doesn't carry the manage cap (2026-12-13). It is **scoped to the store(s) a person
+  works at** (home **or** an also-works link), so a manager/lead who works two stores
+  reviews **both**; all-location leadership (owner / admin / HR / GM) sees every store. A
+  badge shows the pending count; filter by Pending / Approved / Rejected / All. The tab's
+  visibility is driven by the server (`can_review` on the pending-count endpoint), and
+  **approving is authorized per request** against the same store set (`leaveReviewer()`),
+  so a lead can only act on their own stores' requests.
 - **Approve** → the requested days are written onto the schedule as **leave hours**: a day
   the person was **scheduled to work** has those hours **converted to** vacation / sick
   hours (the work shift is replaced); a day with nothing scheduled becomes a **full 8 h**

@@ -9531,8 +9531,9 @@ async function renderSmsBlast() {
 
 const MSG_TABS = [['inbox', 'Inbox'], ['sent', 'Sent'], ['compose', 'Compose'], ['chat', '💬 Chat'], ['alerts', '🔔 Floor alerts'], ['sms', '📱 Text']];
 function msgTabsFor() {
-  // Managers / owner / HR (manage cap) also get a Requests tab for time-off approvals.
-  return myCap('manage') ? [...MSG_TABS, ['requests', '📋 Requests']] : MSG_TABS;
+  // Managers / owner / HR (manage cap) AND shift leads (server-confirmed via
+  // S.canReviewLeave) get a Requests tab for time-off approvals.
+  return (myCap('manage') || S.canReviewLeave) ? [...MSG_TABS, ['requests', '📋 Requests']] : MSG_TABS;
 }
 function renderMsgTabs() {
   $('tabs').innerHTML = msgTabsFor().map(([k, l]) => `<button data-gtab="${k}" class="${S.msgTab === k ? 'active' : ''}">${l}${k === 'inbox' && S.unread ? ` <span class="tab-badge">${S.unread}</span>` : ''}${k === 'chat' && S.chatUnread ? ` <span class="tab-badge">${S.chatUnread}</span>` : ''}${k === 'requests' && S.reqPending ? ` <span class="tab-badge">${S.reqPending}</span>` : ''}</button>`).join('');
@@ -9547,15 +9548,17 @@ function renderMessages() {
 
 // Refresh the pending time-off count that drives the Requests tab badge.
 async function refreshReqPending() {
-  if (!myCap('manage')) { S.reqPending = 0; return; }
-  try { S.reqPending = (await api('/schedule/leave-requests/pending-count')).count || 0; } catch { S.reqPending = 0; }
+  // Called for everyone — the endpoint reports can_review so shift leads (whose role
+  // may lack the manage cap) also get the Requests tab + badge.
+  try { const d = await api('/schedule/leave-requests/pending-count'); S.reqPending = d.count || 0; S.canReviewLeave = !!d.can_review; }
+  catch { S.reqPending = 0; }
 }
 
 // ── Requests: managers / owner / HR approve or reject time-off requests ───────
 let _reqStatus = 'pending';
 async function renderRequests() {
   const v = $('view');
-  if (!myCap('manage')) { v.innerHTML = '<div class="empty">Time-off requests are reviewed by managers, owners and HR.</div>'; return; }
+  if (!myCap('manage') && !S.canReviewLeave) { v.innerHTML = '<div class="empty">Time-off requests are reviewed by managers, shift leads, owners and HR.</div>'; return; }
   let d;
   try { d = await api('/schedule/leave-requests?status=' + _reqStatus); } catch (e) { v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   S.reqPending = d.pending_count || 0; renderMsgTabs();

@@ -429,7 +429,7 @@ async function refreshChatUnread() {
 }
 // Inbox / Chat switch shown at the top of the Messages view.
 function msgSegment(active) {
-  const reqTab = canViewTeam() ? `<button class="seg-btn ${active === 'requests' ? 'active' : ''}" data-mv="requests">📋 Requests${S.reqPending ? ` (${S.reqPending})` : ''}</button>` : '';
+  const reqTab = (canViewTeam() || S.canReviewLeave) ? `<button class="seg-btn ${active === 'requests' ? 'active' : ''}" data-mv="requests">📋 Requests${S.reqPending ? ` (${S.reqPending})` : ''}</button>` : '';
   return `<div class="seg" style="margin-bottom:.7rem">
     <button class="seg-btn ${active === 'inbox' ? 'active' : ''}" data-mv="inbox">Inbox${S.unread ? ` (${S.unread})` : ''}</button>
     <button class="seg-btn ${active === 'chat' ? 'active' : ''}" data-mv="chat">💬 Chat${S.chatUnread ? ` (${S.chatUnread})` : ''}</button>
@@ -1451,8 +1451,10 @@ function staffLeaveModal() {
 // Leads/managers (manage cap): review time-off requests in the Staff app.
 let _staffReqStatus = 'pending';
 async function refreshReqPending() {
-  if (!canViewTeam()) { S.reqPending = 0; return; }
-  try { S.reqPending = (await api('/myschedule/leave-requests/pending-count')).count || 0; } catch { S.reqPending = 0; }
+  // Always ask — the endpoint reports can_review, so shift leads (whose role may lack
+  // the manage cap) also get the Requests tab + badge in the Staff app.
+  try { const d = await api('/myschedule/leave-requests/pending-count'); S.reqPending = d.count || 0; S.canReviewLeave = !!d.can_review; }
+  catch { S.reqPending = 0; }
   if (S.user) renderNav();
 }
 async function renderStaffRequests() {

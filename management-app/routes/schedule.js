@@ -150,6 +150,20 @@ function locationChatGroup(locId) {
   const g = db.prepare(`SELECT id FROM chat_groups WHERE is_active=1 AND location_id=? ORDER BY id LIMIT 1`).get(locId);
   return g ? g.id : null;
 }
+// Who may REVIEW / APPROVE time-off requests, and for which stores. Mirrors who gets
+// pinged (requestApprovers): managers with the `manage` cap AND shift leads matched by
+// job title (even without the cap — owner's request) can act on the store(s) they WORK
+// at (home + also-works). All-location leadership sees every store. null = not a reviewer.
+function leaveReviewer(u) {
+  if (!u) return null;
+  if (seesAllLocations(u.role)) return { all: true, locs: null };
+  const jt = (db.prepare(`SELECT job_title FROM staff_profiles WHERE user_id=?`).get(u.id) || {}).job_title;
+  if (!roleHasCap(u.role, 'manage') && !isLeadTitle(jt)) return null;
+  const locs = new Set();
+  if (u.location_id != null) locs.add(Number(u.location_id));
+  for (const r of db.prepare(`SELECT location_id FROM staff_locations WHERE user_id=?`).all(u.id)) locs.add(Number(r.location_id));
+  return { all: false, locs: [...locs] };
+}
 // Org-level people who ALSO get pinged on every time-off request (across all stores),
 // on top of the requester's local managers — owner's request (2026-12-06): everyone in
 // HR, plus the named admin(s) below. Named (not the whole 'admin' role) so the system /
@@ -213,49 +227,52 @@ router.get('/leave-requests/mine', svcKeyOrJwt, (req, res) => {
 router.get('/leave-requests', svcKeyOrJwt, (req, res) => {
   const u = schedActor(req);
   if (!u) return res.status(401).json({ error: 'Unknown staff member.' });
-  if (!roleHasCap(u.role, 'manage')) return res.status(403).json({ error: 'Not allowed to review time-off requests.' });
+  const rev = leaveReviewer(u);
+  if (!rev) return res.status(403).json({ error: 'Not allowed to review time-off requests.' });
   const status = ['pending', 'approved', 'rejected', 'all'].includes(req.query.status) ? req.query.status : 'pending';
-  const all = seesAllLocations(u.role);
-  // All-location approvers may narrow to one store (e.g. the Schedule tab's Time-off
-  // filter, which is scoped to the location being viewed).
   const wantLoc = parseInt(req.query.location_id, 10) || 0;
-  const scopeLoc = all ? (wantLoc || 0) : u.location_id;
-  // The Schedule tab's Time-off panel passes works_at=1 so a manager building a week at a
-  // store sees requests from everyone who WORKS there (home store OR an also-works link),
-  // not only staff whose HOME store is this one. A person's approved leave already lands on
-  // this grid (shifts are pulled across all their locations); this makes the still-pending
-  // ones visible too. Approval authority is unchanged (see /decide): a manager can act only
-  // on requests for a location they manage — cross-location ones render read-only.
+  // Which store(s) are in scope. All-location leadership may narrow to one store (the
+  // Schedule tab's Time-off filter); a location reviewer (manager or shift lead) sees
+  // the store(s) they WORK at, and may narrow to one of their own.
+  let scopeLocs;   // null = every location
+  if (rev.all) scopeLocs = wantLoc ? [wantLoc] : null;
+  else scopeLocs = (wantLoc && rev.locs.includes(wantLoc)) ? [wantLoc] : rev.locs;
+  // works_at=1 (Schedule tab's Time-off panel) widens a store's list to everyone who
+  // WORKS there — home store OR an also-works link — not only staff whose home is there.
   const worksAt = req.query.works_at === '1' || req.query.works_at === 'true';
-  const locPred = '(lr.location_id=? OR EXISTS (SELECT 1 FROM staff_locations sl WHERE sl.user_id=lr.user_id AND sl.location_id=?))';
+  const inScope = (locs) => {
+    const ph = locs.map(() => '?').join(',');
+    return worksAt
+      ? { pred: `(lr.location_id IN (${ph}) OR EXISTS (SELECT 1 FROM staff_locations sl WHERE sl.user_id=lr.user_id AND sl.location_id IN (${ph})))`, args: [...locs, ...locs] }
+      : { pred: `lr.location_id IN (${ph})`, args: [...locs] };
+  };
   const where = [], args = [];
   if (status !== 'all') { where.push('lr.status=?'); args.push(status); }
-  if (scopeLoc) {
-    if (worksAt) { where.push(locPred); args.push(scopeLoc, scopeLoc); }
-    else { where.push('lr.location_id=?'); args.push(scopeLoc); }
-  }
+  if (scopeLocs && scopeLocs.length) { const s = inScope(scopeLocs); where.push(s.pred); args.push(...s.args); }
+  else if (scopeLocs) { where.push('1=0'); }   // a location reviewer with no store → nothing
   const sql = `SELECT lr.*, u.name AS user_name, u.role AS user_role, l.name AS location_name, d.name AS decided_by_name
     FROM leave_requests lr JOIN users u ON u.id=lr.user_id
     LEFT JOIN locations l ON l.id=lr.location_id LEFT JOIN users d ON d.id=lr.decided_by
     ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
     ORDER BY CASE lr.status WHEN 'pending' THEN 0 ELSE 1 END, lr.created_at DESC LIMIT 300`;
   const requests = db.prepare(sql).all(...args);
-  const pending_count = scopeLoc
-    ? (worksAt
-        ? db.prepare(`SELECT COUNT(*) c FROM leave_requests lr WHERE lr.status='pending' AND ${locPred}`).get(scopeLoc, scopeLoc).c
-        : db.prepare(`SELECT COUNT(*) c FROM leave_requests WHERE status='pending' AND location_id=?`).get(scopeLoc).c)
-    : db.prepare(`SELECT COUNT(*) c FROM leave_requests WHERE status='pending'`).get().c;
-  res.json({ requests, pending_count, scope: scopeLoc ? 'location' : 'all' });
+  let pending_count;
+  if (scopeLocs && scopeLocs.length) { const s = inScope(scopeLocs); pending_count = db.prepare(`SELECT COUNT(*) c FROM leave_requests lr WHERE lr.status='pending' AND ${s.pred}`).get(...s.args).c; }
+  else if (scopeLocs) pending_count = 0;
+  else pending_count = db.prepare(`SELECT COUNT(*) c FROM leave_requests WHERE status='pending'`).get().c;
+  res.json({ requests, pending_count, scope: scopeLocs ? 'location' : 'all' });
 });
 
 // Approvers: count of pending requests they can act on (for the Requests badge).
 router.get('/leave-requests/pending-count', svcKeyOrJwt, (req, res) => {
   const u = schedActor(req);
-  if (!u || !roleHasCap(u.role, 'manage')) return res.json({ count: 0 });
-  const count = seesAllLocations(u.role)
-    ? db.prepare(`SELECT COUNT(*) c FROM leave_requests WHERE status='pending'`).get().c
-    : db.prepare(`SELECT COUNT(*) c FROM leave_requests WHERE status='pending' AND location_id=?`).get(u.location_id).c;
-  res.json({ count });
+  const rev = u && leaveReviewer(u);
+  if (!rev) return res.json({ count: 0, can_review: false });
+  let count;
+  if (rev.all) count = db.prepare(`SELECT COUNT(*) c FROM leave_requests WHERE status='pending'`).get().c;
+  else if (!rev.locs.length) count = 0;
+  else { const ph = rev.locs.map(() => '?').join(','); count = db.prepare(`SELECT COUNT(*) c FROM leave_requests WHERE status='pending' AND location_id IN (${ph})`).get(...rev.locs).c; }
+  res.json({ count, can_review: true });   // can_review drives the Requests tab's visibility client-side
 });
 
 // Write leave shifts across a request's date range so the days read as leave hours.
@@ -284,10 +301,11 @@ function applyApprovedLeave(reqRow, deciderId) {
 router.post('/leave-requests/:id/decide', svcKeyOrJwt, (req, res) => {
   const u = schedActor(req);
   if (!u) return res.status(401).json({ error: 'Unknown staff member.' });
-  if (!roleHasCap(u.role, 'manage')) return res.status(403).json({ error: 'Not allowed to decide time-off requests.' });
+  const rev = leaveReviewer(u);
+  if (!rev) return res.status(403).json({ error: 'Not allowed to decide time-off requests.' });
   const lr = db.prepare(`SELECT * FROM leave_requests WHERE id=?`).get(req.params.id);
   if (!lr) return res.status(404).json({ error: 'Request not found.' });
-  if (!seesAllLocations(u.role) && String(lr.location_id) !== String(u.location_id)) return res.status(403).json({ error: 'That request is for another location.' });
+  if (!rev.all && !rev.locs.includes(Number(lr.location_id))) return res.status(403).json({ error: 'That request is for another location.' });
   if (lr.status !== 'pending') return res.status(400).json({ error: `This request was already ${lr.status}.` });
   const decision = req.body.decision === 'approve' ? 'approved' : req.body.decision === 'reject' ? 'rejected' : null;
   if (!decision) return res.status(400).json({ error: 'Decision must be approve or reject.' });
