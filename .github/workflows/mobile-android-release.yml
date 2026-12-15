@@ -1,0 +1,93 @@
+name: Release Android (PHN Staff → Play)
+
+# Builds a SIGNED release AAB (Android App Bundle) of the PHN Staff native shell and
+# uploads it to Google Play's Internal testing track. Manual trigger only.
+#
+# Inert until these repo secrets exist (until then it just builds an unsigned AAB
+# artifact and skips the upload):
+#   ANDROID_KEYSTORE_B64             base64 of the upload keystore (.jks)
+#   ANDROID_KEYSTORE_PASSWORD        keystore (store) password
+#   ANDROID_KEY_ALIAS               key alias inside the keystore
+#   ANDROID_KEY_PASSWORD            key password
+#   ANDROID_PLAY_SERVICE_ACCOUNT_JSON  Play Console service-account JSON (for the upload)
+# None are ever committed. The debug-APK workflow (mobile-android.yml) is unaffected.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  release:
+    name: Signed AAB → Play internal
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    env:
+      ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      ANDROID_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Sync web assets into the Android project
+        run: npx cap sync android
+
+      - name: Write upload keystore
+        if: env.ANDROID_KEYSTORE_B64 != ''
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/upload.jks"
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+
+      - name: Build signed release AAB
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          n=0
+          until [ $n -ge 3 ]; do
+            ./gradlew bundleRelease -PplayVersionCode=${{ github.run_number }} -PplayVersionName=1.0.${{ github.run_number }} --no-daemon && break
+            n=$((n+1)); echo "Gradle build attempt $n failed — retrying in 30s…"; sleep 30
+          done
+          [ $n -lt 3 ]
+
+      - name: Upload AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: phn-staff-release-aab
+          path: mobile/android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+
+      - name: Upload to Google Play (Internal testing)
+        if: env.ANDROID_KEYSTORE_B64 != '' && env.ANDROID_PLAY_SERVICE_ACCOUNT_JSON != ''
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.phohanoi.staff
+          releaseFiles: mobile/android/app/build/outputs/bundle/release/app-release.aab
+          track: internal
+          status: completed
+
+      - name: Note if not uploaded
+        if: env.ANDROID_KEYSTORE_B64 == '' || env.ANDROID_PLAY_SERVICE_ACCOUNT_JSON == ''
+        run: echo "Signing/Play secrets not set yet — built the AAB artifact but skipped the Play upload. Add the ANDROID_* secrets to enable it."

@@ -58,11 +58,45 @@ Nothing secret is committed — the `.p8` is decoded to a temp file at build tim
 after. The first iOS run also registers the App ID and creates the App Store Connect app
 record automatically (Fastlane `produce`).
 
+## Release to Google Play (needs the Play Developer account)
+
+The **"Release Android (PHN Staff → Play)"** workflow (`.github/workflows/mobile-android-release.yml`,
+manual) builds a **signed release AAB** and uploads it to the Play **Internal testing** track.
+It's inert until the secrets below exist (until then it just builds an unsigned AAB artifact
+and skips the upload). The versionCode auto-increments from the GitHub run number.
+
+One-time setup:
+
+1. **Upload keystore** — generate it once and keep the passwords safe:
+   ```
+   keytool -genkeypair -v -keystore upload.jks -alias phn-upload \
+     -keyalg RSA -keysize 2048 -validity 10000
+   ```
+   Then base64 it: `base64 -w0 upload.jks` (one line).
+2. **Play Console** — create the app (package `com.phohanoi.staff`), enroll in **Play App
+   Signing**, and create a **service account** (Google Cloud → grant it on Play Console →
+   Users & permissions) and download its JSON key — this lets CI upload automatically.
+3. Set these GitHub repo secrets (Settings → Secrets and variables → Actions):
+
+| Secret | What it is |
+| --- | --- |
+| `ANDROID_KEYSTORE_B64` | base64 of `upload.jks` |
+| `ANDROID_KEYSTORE_PASSWORD` | keystore (store) password |
+| `ANDROID_KEY_ALIAS` | key alias (e.g. `phn-upload`) |
+| `ANDROID_KEY_PASSWORD` | key password |
+| `ANDROID_PLAY_SERVICE_ACCOUNT_JSON` | the Play service-account JSON (paste the whole file) |
+
+Nothing secret is committed — the keystore is decoded to a temp file at build time, and
+`*.jks` / service-account JSON are git-ignored. Google Play re-signs with the managed app
+signing key, so the upload keystore is only your *upload* key.
+
 ## Roadmap
 
 1. **Shell + picker, Android debug APK** — ✅ done (builds green in CI).
-2. **iOS via a cloud macOS runner → TestFlight** — ✅ pipeline scaffolded; needs the Apple
-   Developer account's API-key secrets (above), then Google Play internal track for Android.
+2. **iOS via a cloud macOS runner → TestFlight** — ✅ done (signed via fastlane match).
+3. **Google Play release (signed AAB → internal track)** — ✅ pipeline scaffolded; needs the
+   Play **Organization** Developer account + the `ANDROID_*` secrets above, then promote
+   internal → production for the public listing.
 3. **Native push (APNs/FCM)** wired to the existing push backend; **native barcode scanner**
    and **biometric unlock** (also helps pass Apple review 4.2 "minimum functionality").
 

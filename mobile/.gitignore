@@ -32,3 +32,10 @@ fastlane/test_output/
 *.p12
 *.cer
 *.certSigningRequest
+
+# Android signing — never commit the upload keystore or the Play service-account key
+*.jks
+*.keystore
+upload.jks
+play-service-account*.json
+google-services.json
