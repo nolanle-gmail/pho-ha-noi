@@ -36,6 +36,41 @@ A **debug APK** is self-signed and installs directly on a phone — no Google Pl
   # → android/app/build/outputs/apk/debug/app-debug.apk
   ```
 
+## Beta-test on Android → Firebase App Distribution (the "TestFlight for Android")
+
+The **"Distribute Android (PHN Staff → Firebase)"** workflow
+(`.github/workflows/mobile-android-firebase.yml`, manual) builds an installable APK and
+uploads it to **Firebase App Distribution** — testers get an email invite + a link and
+install over the air via the *App Tester* app. No Google Play account, no D-U-N-S, no store
+review, so this works **before** the Play listing is ready. It's inert until the two
+Firebase secrets below exist (until then it just builds the `phn-staff-apk` artifact and
+skips the upload).
+
+Signing: if the `ANDROID_KEYSTORE_*` secrets (from the Play section below) are set, it builds
+a **release APK** signed with the upload key — matching the eventual Play build. Otherwise it
+builds the self-signed **debug APK**, installable today with zero extra setup. Moving a tester
+from a debug build to a release/Play-signed build later requires them to uninstall first,
+because the signing key changes.
+
+One-time setup:
+
+1. **Firebase project** — create one (free) at <https://console.firebase.google.com>, then
+   **Add app → Android** with package name `com.phohanoi.staff`. Copy the **App ID**
+   (looks like `1:1234567890:android:abcdef…`).
+2. **Service account** — in the linked Google Cloud project, create a service account, give it
+   the **Firebase App Distribution Admin** role, and download its JSON key.
+3. **Testers** — in App Distribution, add tester emails and/or create a **group** (e.g. `staff`).
+4. Set these GitHub repo secrets (Settings → Secrets and variables → Actions):
+
+| Secret | What it is |
+| --- | --- |
+| `FIREBASE_APP_ID` | the Android App ID from step 1 |
+| `FIREBASE_SERVICE_ACCOUNT` | the service-account JSON from step 2 (paste the whole file) |
+| `FIREBASE_TESTER_GROUPS` | *(optional)* default tester-group alias(es), comma-separated — can also be passed per-run |
+
+Then run the workflow (optionally filling in release notes / groups / testers). Nothing secret
+is committed.
+
 ## Build for iOS → TestFlight (needs the Apple Developer account)
 
 iOS can't be built on Windows, so it builds on a **cloud macOS runner**: the
@@ -94,10 +129,12 @@ signing key, so the upload keystore is only your *upload* key.
 
 1. **Shell + picker, Android debug APK** — ✅ done (builds green in CI).
 2. **iOS via a cloud macOS runner → TestFlight** — ✅ done (signed via fastlane match).
-3. **Google Play release (signed AAB → internal track)** — ✅ pipeline scaffolded; needs the
+3. **Firebase App Distribution (Android beta, TestFlight-equivalent)** — ✅ pipeline scaffolded;
+   needs a free Firebase project + the two `FIREBASE_*` secrets above. Works without a Play account.
+4. **Google Play release (signed AAB → internal track)** — ✅ pipeline scaffolded; needs the
    Play **Organization** Developer account + the `ANDROID_*` secrets above, then promote
    internal → production for the public listing.
-3. **Native push (APNs/FCM)** wired to the existing push backend; **native barcode scanner**
+5. **Native push (APNs/FCM)** wired to the existing push backend; **native barcode scanner**
    and **biometric unlock** (also helps pass Apple review 4.2 "minimum functionality").
 
 ## Notes
