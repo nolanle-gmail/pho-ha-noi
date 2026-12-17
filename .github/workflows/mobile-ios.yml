@@ -53,6 +53,18 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName PHN ERMS" "$PLIST" \
             || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string PHN ERMS" "$PLIST"
 
+      - name: Add mic + camera usage descriptions
+        # In-app voice/video calling (LiveKit WebRTC) calls getUserMedia inside the
+        # embedded console. WKWebView denies capture unless these usage strings exist,
+        # which makes the iOS app the caller silently drop the call. ios/ is regenerated
+        # each build, so set them here.
+        run: |
+          PLIST=ios/App/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :NSMicrophoneUsageDescription PHN uses your microphone for in-app voice and video calls with your team." "$PLIST" \
+            || /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string PHN uses your microphone for in-app voice and video calls with your team." "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :NSCameraUsageDescription PHN uses your camera for in-app video calls with your team." "$PLIST" \
+            || /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string PHN uses your camera for in-app video calls with your team." "$PLIST"
+
       - name: Generate app icon + splash from the PHN logo
         # Source art lives in mobile/assets/ (icon-only.png, splash.png, …), built from
         # the restaurant's brand.svg. This writes the full AppIcon set + launch screen
