@@ -134,8 +134,43 @@ signing key, so the upload keystore is only your *upload* key.
 4. **Google Play release (signed AAB → internal track)** — ✅ pipeline scaffolded; needs the
    Play **Organization** Developer account + the `ANDROID_*` secrets above, then promote
    internal → production for the public listing.
-5. **Native push (APNs/FCM)** wired to the existing push backend; **native barcode scanner**
+5. **Native push (FCM)** — ✅ pipeline + app + server scaffolded (see below); needs the
+   Firebase config files + one Fly secret to light up. **native barcode scanner**
    and **biometric unlock** (also helps pass Apple review 4.2 "minimum functionality").
+
+## Native push (ring the app when it's backgrounded)
+
+The console already sends an OS call-ring over **Web Push**, which works in the installed
+**PWA** but NOT inside this native WebView. So the native app registers a **Firebase Cloud
+Messaging (FCM)** token instead; FCM reaches **both** Android (directly) and iOS (via an
+APNs key uploaded to Firebase), and the server rings both web + native on every call.
+
+How it flows: the Capacitor shell (`mobile/www/index.html`) gets the FCM token and relays
+it into the console iframe; the console registers it against the signed-in user
+(`POST /push/native/register`). On a call, `routes/call.js` fans out to `lib/nativepush.js`
+(FCM HTTP v1, signed with a service-account JWT — no new server dependency). Tapping the
+notification relays the incoming-call back into the console, which shows the normal answer
+banner. All best-effort: with nothing configured it's a silent no-op.
+
+**To turn it on:**
+
+1. In the **phn-staff** Firebase project, add an **Android app** (`com.phohanoi.staff`) and
+   an **iOS app** (`com.phohanoi.staff`); download `google-services.json` and
+   `GoogleService-Info.plist`. For iOS, also upload an **APNs auth key** (.p8) under
+   Project settings → Cloud Messaging.
+2. Generate a Firebase **service-account** key (Project settings → Service accounts →
+   Generate new private key) for the server to send with.
+3. Set the secrets (none are ever committed):
+   - **Fly (management app):** `FCM_SERVICE_ACCOUNT_B64` = base64 of the service-account JSON.
+   - **GitHub repo:** `ANDROID_GOOGLE_SERVICES_JSON` = base64 of `google-services.json`;
+     `IOS_GOOGLE_SERVICE_INFO_B64` = base64 of `GoogleService-Info.plist` (iOS only).
+4. **iOS only, one-time on the Apple side:** enable the **Push Notifications** capability on
+   the App ID, then re-run `fastlane match` so the profile carries the push entitlement.
+5. Rebuild the app (Firebase/Play/iOS workflow) and redeploy the management app. Android
+   lights up with just steps 1–3 + a rebuild; iOS additionally needs step 4.
+
+> A debug build and a release/Play build sign with different keys, so a tester moving from
+> one to the other must uninstall first (their FCM token re-registers on next launch).
 
 ## Notes
 

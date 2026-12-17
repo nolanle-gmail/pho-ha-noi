@@ -12,6 +12,7 @@ const { verifyToken } = require('../lib/auth');
 const livekit = require('../lib/livekit');
 const { emitCall } = require('../lib/events');
 const { pushToUsers } = require('../lib/push');
+const nativepush = require('../lib/nativepush');
 
 const router = express.Router();
 const SERVICE_KEY = process.env.FLOORPLAN_SERVICE_KEY || 'dev-floorplan-key';
@@ -76,13 +77,17 @@ router.post('/token', async (req, res) => {
   if (ring && audience.length) {
     const payload = { type: 'call_ring', room, kind, from_id: me.id, from_name: me.name, video, label, group };
     try { emitCall({ user_ids: audience, payload }); } catch { /* live ring best-effort */ }
-    try {
-      pushToUsers(audience, {
-        title: `📞 ${me.name} is calling`,
-        body: kind === 'group' ? `Huddle in ${label}` : (video ? 'Video call — tap to answer' : 'Tap to answer'),
-        tag: 'call-' + room, url: '/?call=' + encodeURIComponent(room),
-      });
-    } catch { /* OS push best-effort */ }
+    const ringPayload = {
+      title: `📞 ${me.name} is calling`,
+      body: kind === 'group' ? `Huddle in ${label}` : (video ? 'Video call — tap to answer' : 'Tap to answer'),
+      tag: 'call-' + room, url: '/?call=' + encodeURIComponent(room),
+      type: 'call_ring', room, kind, from_id: me.id, from_name: me.name, video: video ? 1 : 0,
+      label, group,
+    };
+    try { pushToUsers(audience, ringPayload); } catch { /* Web Push best-effort */ }
+    // Native app (FCM) — reaches the Capacitor app's devices, which Web Push can't.
+    // async + fire-and-forget: swallow any rejection so a ring never fails the request.
+    try { Promise.resolve(nativepush.pushToUsers(audience, ringPayload)).catch(() => {}); } catch { /* native push best-effort */ }
   }
   res.json({ url: livekit.url(), token, room, identity: `u${me.id}`, name: me.name, video });
 });

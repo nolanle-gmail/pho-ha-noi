@@ -7,6 +7,7 @@ const jwt = require('jsonwebtoken');
 const db = require('../db/database');
 const { SECRET } = require('../lib/auth');
 const push = require('../lib/push');
+const nativepush = require('../lib/nativepush');
 
 const router = express.Router();
 const SERVICE_KEY = process.env.FLOORPLAN_SERVICE_KEY || 'dev-floorplan-key';
@@ -44,6 +45,26 @@ router.post('/subscribe', (req, res) => {
 router.post('/unsubscribe', (req, res) => {
   const ep = req.body && req.body.endpoint;
   push.removeSubscription(ep);
+  res.json({ success: true });
+});
+
+// ── Native push (FCM) — the Capacitor app registers its device token here, since its
+// WebView can't receive Web Push. Same auth as /subscribe (JWT or the Staff service key
+// acting "as" a user). The native shell relays the token into the web app, which POSTs
+// it here with the user's existing session, so one path covers console + Staff PWA. ──
+router.post('/native/register', (req, res) => {
+  const uid = actingUserId(req);
+  if (!uid) return res.status(401).json({ error: 'Authentication required.' });
+  const token = req.body && req.body.token;
+  const platform = req.body && req.body.platform;
+  if (!token) return res.status(400).json({ error: 'Missing token.' });
+  const ok = nativepush.saveToken(uid, token, platform, req.headers['user-agent']);
+  if (!ok) return res.status(400).json({ error: 'Invalid token.' });
+  res.json({ success: true, enabled: nativepush.enabled() });
+});
+
+router.post('/native/unregister', (req, res) => {
+  nativepush.removeToken(req.body && req.body.token);
   res.json({ success: true });
 });
 

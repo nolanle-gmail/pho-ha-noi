@@ -942,6 +942,23 @@ function migrate() {
     CREATE INDEX IF NOT EXISTS idx_push_sub_user ON push_subscriptions(user_id);
   `);
 
+  // Native push tokens (FCM) — the Capacitor native app can't receive Web Push, so it
+  // registers an FCM token instead. Both Android and iOS deliver through FCM (the APNs
+  // key is uploaded to Firebase), so one token column + one sender covers both. Keyed
+  // by the unique token; re-registering the same device moves it to the current user.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS native_push_tokens (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token      TEXT NOT NULL UNIQUE,
+      platform   TEXT,
+      ua         TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_native_push_user ON native_push_tokens(user_id);
+  `);
+
   // Break-reminder archive: one row per "your break is in 10 minutes" alert sent
   // to a staff member, kept for audit (proof staff were reminded of their breaks).
   db.exec(`

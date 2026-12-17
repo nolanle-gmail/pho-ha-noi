@@ -17,7 +17,11 @@ name: Distribute Android (PHN Staff → Firebase)
 #   FIREBASE_SERVICE_ACCOUNT  JSON for a service account with the
 #                             "Firebase App Distribution Admin" role
 # Optional:
-#   FIREBASE_TESTER_GROUPS    default tester-group alias(es), comma-separated (e.g. "staff")
+#   FIREBASE_TESTER_GROUPS        default tester-group alias(es), comma-separated (e.g. "staff")
+#   ANDROID_GOOGLE_SERVICES_JSON  base64 of google-services.json (phn-staff Firebase →
+#                                 Android app com.phohanoi.staff) — enables FCM push in
+#                                 the build. Without it the app installs fine but can't
+#                                 receive native push.
 # None are ever committed.
 
 on:
@@ -50,6 +54,7 @@ jobs:
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
       FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
       FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
     steps:
       - uses: actions/checkout@v4
 
@@ -72,6 +77,10 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Write google-services.json (enables FCM push, if configured)
+        if: env.ANDROID_GOOGLE_SERVICES_JSON != ''
+        run: printf '%s' "$ANDROID_GOOGLE_SERVICES_JSON" | base64 --decode > android/app/google-services.json
 
       - name: Sync web assets into the Android project
         run: npx cap sync android

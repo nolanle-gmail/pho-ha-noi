@@ -11,6 +11,15 @@ name: Build iOS (PHN Staff → TestFlight)
 #   ASC_KEY_P8_B64   base64 of the AuthKey_XXXX.p8 file (single line)
 #   APPLE_TEAM_ID    10-char Apple Developer Team ID
 # None of these are ever committed; the .p8 is decoded to a temp file at build time.
+#
+# Native push (FCM) is OPTIONAL and OFF until this secret is set, so the build above is
+# unchanged until you opt in:
+#   IOS_GOOGLE_SERVICE_INFO_B64  base64 of GoogleService-Info.plist (phn-staff Firebase →
+#                                iOS app com.phohanoi.staff)
+# iOS push ALSO needs, one time, on the Apple side: enable the Push Notifications
+# capability on the App ID, upload an APNs auth key (.p8) into the Firebase project, and
+# refresh the match provisioning profile so it carries the push entitlement. See
+# mobile/README.md → "Native push".
 
 on:
   workflow_dispatch:
@@ -64,6 +73,25 @@ jobs:
             || /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string PHN uses your microphone for in-app voice and video calls with your team." "$PLIST"
           /usr/libexec/PlistBuddy -c "Set :NSCameraUsageDescription PHN uses your camera for in-app video calls with your team." "$PLIST" \
             || /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string PHN uses your camera for in-app video calls with your team." "$PLIST"
+
+      - name: Configure native push (only if IOS_GOOGLE_SERVICE_INFO_B64 is set)
+        # Writes the Firebase config the FirebaseMessaging plugin needs, enables the
+        # remote-notification background mode, and adds the aps-environment entitlement.
+        # Skipped entirely when the secret is absent, so the standard build is untouched.
+        if: ${{ secrets.IOS_GOOGLE_SERVICE_INFO_B64 != '' }}
+        run: |
+          APPDIR=ios/App/App
+          PLIST=$APPDIR/Info.plist
+          printf '%s' "${{ secrets.IOS_GOOGLE_SERVICE_INFO_B64 }}" | base64 --decode > "$APPDIR/GoogleService-Info.plist"
+          # Background mode so a data/alert push can wake the app to ring.
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes: string remote-notification" "$PLIST" 2>/dev/null || true
+          # Push entitlement. The match 'appstore' profile must carry Push for signing to
+          # succeed — enable Push on the App ID and refresh match first (see README).
+          ENT=$APPDIR/App.entitlements
+          /usr/libexec/PlistBuddy -c "Add :aps-environment string production" "$ENT" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Set :aps-environment production" "$ENT"
+          echo "Wrote GoogleService-Info.plist, remote-notification background mode, and aps-environment entitlement."
 
       - name: Generate app icon + splash from the PHN logo
         # Source art lives in mobile/assets/ (icon-only.png, splash.png, …), built from

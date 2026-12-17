@@ -50,19 +50,74 @@
   <script>
     (function () {
       var APP_URL = 'https://pho-ha-noi-management.fly.dev/';
+      var APP_ORIGIN = 'https://pho-ha-noi-management.fly.dev';
       var frame = document.getElementById('frame');
       var splash = document.getElementById('splash');
 
       function load() { frame.src = APP_URL; }
 
+      // ── Native push bridge ──────────────────────────────────────────────────
+      // This outer page is the Capacitor context, so the FCM plugin lives here. The
+      // actual login/session lives in the iframe (the console), so we relay the token
+      // in and let the console register it against whoever is signed in. We also relay
+      // notification taps so a backgrounded call shows its incoming banner on open.
+      var pushToken = null, platform = 'native', frameReady = false, pendingIncoming = null;
+
+      function relayToken() {
+        if (pushToken && frameReady && frame.contentWindow) {
+          try { frame.contentWindow.postMessage({ source: 'phn-native', kind: 'push-token', token: pushToken, platform: platform }, APP_ORIGIN); } catch (e) {}
+        }
+      }
+      function relayIncoming(data) {
+        if (!data || !data.room) return;
+        if (!frameReady || !frame.contentWindow) { pendingIncoming = data; return; }  // app still launching
+        var ring = {
+          room: data.room, kind: data.kind || 'dm', from_id: Number(data.from_id) || 0,
+          from_name: data.from_name || 'Teammate',
+          video: data.video === '1' || data.video === 1 || data.video === true,
+          label: data.label || '', group: data.group ? Number(data.group) : null
+        };
+        try { frame.contentWindow.postMessage({ source: 'phn-native', kind: 'incoming-call', ring: ring }, APP_ORIGIN); } catch (e) {}
+      }
+
+      function setupPush() {
+        try {
+          var cap = window.Capacitor;
+          var FM = cap && cap.Plugins && cap.Plugins.FirebaseMessaging;
+          if (!FM) return;  // plugin absent (plain browser, or not yet synced) — no-op
+          if (cap.getPlatform) platform = cap.getPlatform();
+          // A high-importance channel so an incoming-call notification pops as a
+          // heads-up alert with sound, instead of sitting silently in the shade.
+          if (platform === 'android' && FM.createChannel) {
+            FM.createChannel({ id: 'calls', name: 'Calls', description: 'Incoming voice and video calls', importance: 5, visibility: 1, sound: 'default', vibration: true, lights: true }).catch(function () {});
+          }
+          FM.addListener('tokenReceived', function (e) { if (e && e.token) { pushToken = e.token; relayToken(); } });
+          FM.addListener('notificationActionPerformed', function (e) {
+            relayIncoming(e && e.notification && e.notification.data);
+          });
+          FM.requestPermissions()
+            .then(function () { return FM.getToken(); })
+            .then(function (r) { if (r && r.token) { pushToken = r.token; relayToken(); } })
+            .catch(function () {});
+        } catch (e) {}
+      }
+
       frame.addEventListener('load', function () {
-        // Hide the splash once the console's first page is in.
         if (frame.src && frame.src.indexOf('about:blank') === -1) {
           setTimeout(function () { splash.classList.add('hide'); }, 250);
+          // Give the console's scripts a moment to attach their message listener,
+          // then (re)send the token so it binds to the current session, and flush
+          // any call tap that arrived while the app was still launching.
+          setTimeout(function () {
+            frameReady = true;
+            relayToken();
+            if (pendingIncoming) { var p = pendingIncoming; pendingIncoming = null; relayIncoming(p); }
+          }, 900);
         }
       });
 
       document.getElementById('reloadBtn').onclick = function () {
+        frameReady = false;
         splash.classList.remove('hide');
         frame.src = APP_URL;
       };
@@ -77,6 +132,7 @@
         }
       } catch (e) {}
 
+      setupPush();
       load();
     })();
   </script>

@@ -45,6 +45,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Write google-services.json (enables FCM push, if configured)
+        if: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON != '' }}
+        run: printf '%s' "${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}" | base64 --decode > android/app/google-services.json
+
       - name: Sync web assets into the Android project
         run: npx cap sync android
 

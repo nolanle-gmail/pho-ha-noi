@@ -567,6 +567,22 @@ function onCallSignal(d) {
   }
   refreshMissedCalls();
 }
+// ── Native app bridge (Capacitor shell) ─────────────────────────────────────
+// The native shell wraps this app in a WebView that can't receive Web Push, so it
+// registers an FCM token and relays it here with the logged-in session, plus forwards
+// notification taps so a backgrounded call can be answered. We check the message shape
+// AND that it came from the native WebView's own origin. Harmless in a normal browser:
+// nothing posts these there.
+const NATIVE_ORIGINS = ['https://localhost', 'capacitor://localhost', 'ionic://localhost'];
+window.addEventListener('message', (e) => {
+  const d = e && e.data;
+  if (!d || d.source !== 'phn-native' || NATIVE_ORIGINS.indexOf(e.origin) === -1) return;
+  if (d.kind === 'push-token' && d.token) {
+    api('/push/native/register', { method: 'POST', body: JSON.stringify({ token: d.token, platform: d.platform || '' }) }).catch(() => {});
+  } else if (d.kind === 'incoming-call' && d.ring && d.ring.room) {
+    try { showIncomingCall(d.ring); } catch { /* ignore */ }
+  }
+});
 // ── Call tones (ringtone for the receiver, ringback for the caller) ──────────
 // Browsers block audio that isn't started by a user gesture, so we keep ONE shared
 // AudioContext and unlock it on the first tap/keypress. Then an incoming ring — which

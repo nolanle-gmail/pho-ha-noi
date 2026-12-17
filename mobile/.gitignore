@@ -39,3 +39,6 @@ fastlane/test_output/
 upload.jks
 play-service-account*.json
 google-services.json
+GoogleService-Info.plist
+# Firebase Cloud Messaging sender key (server-side) — never commit
+fcm-service-account*.json
