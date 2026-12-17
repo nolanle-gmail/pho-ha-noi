@@ -33,6 +33,8 @@ jobs:
     defaults:
       run:
         working-directory: mobile
+    env:
+      IOS_GOOGLE_SERVICE_INFO_B64: ${{ secrets.IOS_GOOGLE_SERVICE_INFO_B64 }}
     steps:
       - uses: actions/checkout@v4
 
@@ -78,11 +80,11 @@ jobs:
         # Writes the Firebase config the FirebaseMessaging plugin needs, enables the
         # remote-notification background mode, and adds the aps-environment entitlement.
         # Skipped entirely when the secret is absent, so the standard build is untouched.
-        if: ${{ secrets.IOS_GOOGLE_SERVICE_INFO_B64 != '' }}
+        if: env.IOS_GOOGLE_SERVICE_INFO_B64 != ''
         run: |
           APPDIR=ios/App/App
           PLIST=$APPDIR/Info.plist
-          printf '%s' "${{ secrets.IOS_GOOGLE_SERVICE_INFO_B64 }}" | base64 --decode > "$APPDIR/GoogleService-Info.plist"
+          printf '%s' "$IOS_GOOGLE_SERVICE_INFO_B64" | base64 --decode > "$APPDIR/GoogleService-Info.plist"
           # Background mode so a data/alert push can wake the app to ring.
           /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes: string remote-notification" "$PLIST" 2>/dev/null || true

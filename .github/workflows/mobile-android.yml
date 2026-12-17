@@ -20,6 +20,8 @@ jobs:
     defaults:
       run:
         working-directory: mobile
+    env:
+      ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,8 +48,8 @@ jobs:
         run: npm ci
 
       - name: Write google-services.json (enables FCM push, if configured)
-        if: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON != '' }}
-        run: printf '%s' "${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}" | base64 --decode > android/app/google-services.json
+        if: env.ANDROID_GOOGLE_SERVICES_JSON != ''
+        run: printf '%s' "$ANDROID_GOOGLE_SERVICES_JSON" | base64 --decode > android/app/google-services.json
 
       - name: Sync web assets into the Android project
         run: npx cap sync android
