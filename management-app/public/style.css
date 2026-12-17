@@ -1221,6 +1221,8 @@ label.fl { display: block; font-weight: 600; font-size: .82rem; margin: 0 0 .2re
 .pres-roster .pr-row .pr-role { color: var(--muted, #6b7280); font-size: .8rem; }
 .pres-roster .pr-row.off .pr-name { color: var(--muted, #6b7280); }
 .pres-count-pill { font-size: .78rem; color: var(--muted, #6b7280); }
+.shift-chip { display: inline-block; font-size: .64rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: .05rem .34rem; border-radius: 999px; vertical-align: middle; }
+.shift-chip.brk { background: #fde68a; color: #92400e; }
 .pres-count-pill b { color: #16a34a; }
 
 /* In-app calling */

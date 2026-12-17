@@ -150,6 +150,36 @@ router.get('/presence/roster', (req, res) => {
   res.json({ online_count: staff.filter(s => s.online).length, total: staff.length, staff });
 });
 
+// Who's physically ON SHIFT right now — staff with an open time entry (clocked in, not
+// yet clocked out). This is the reliable "working" signal (clock-in), distinct from the
+// online dot above (app open, which a locked phone drops in seconds). Scoped to the
+// stores the manager can see and grouped by the store they're clocked in AT. Each row
+// carries clock_in (ISO, for an elapsed label), whether they're currently on break, and
+// their live online flag; the client adds call buttons.
+router.get('/presence/on-shift', (req, res) => {
+  if (!roleHasCap(req.user.role, 'manage')) return res.status(403).json({ error: 'Not authorized to view the on-shift roster.' });
+  const sel = `SELECT te.user_id AS id, u.name, u.role, te.location_id, l.name AS location, te.clock_in,
+      EXISTS (SELECT 1 FROM time_entry_breaks b WHERE b.time_entry_id=te.id AND b.break_in_at IS NULL) AS on_break
+    FROM time_entries te
+    JOIN users u ON u.id=te.user_id
+    LEFT JOIN locations l ON l.id=te.location_id
+    WHERE te.clock_out IS NULL AND u.is_active=1`;
+  let rows;
+  if (userSeesAll(req)) {
+    rows = db.prepare(`${sel} ORDER BY l.name, u.name`).all();
+  } else {
+    const locs = accessibleLocationIds(req) || [];
+    if (!locs.length) return res.json({ on_shift_count: 0, on_break_count: 0, staff: [] });
+    const ph = locs.map(() => '?').join(',');
+    rows = db.prepare(`${sel} AND te.location_id IN (${ph}) ORDER BY l.name, u.name`).all(...locs);
+  }
+  const staff = rows.map(r => ({
+    id: r.id, name: r.name, role: r.role, location: r.location,
+    clock_in: r.clock_in, on_break: !!r.on_break, online: presence.isOnline(r.id),
+  }));
+  res.json({ on_shift_count: staff.length, on_break_count: staff.filter(s => s.on_break).length, staff });
+});
+
 // People I can message (everyone active except me), with location for grouping.
 router.get('/recipients', (req, res) => {
   res.json(db.prepare(`

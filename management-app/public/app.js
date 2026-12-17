@@ -10378,7 +10378,7 @@ async function renderChatList() {
   if (S.section !== 'messages' || S.chatGroup) return;   // a deep-link opened a group meanwhile — don't clobber
   $('view').innerHTML = `
       <div style="display:flex;gap:.4rem">
-        ${(MSG_LEADERSHIP.includes(S.user.role) || MSG_MANAGERS.includes(S.user.role)) ? '<button class="btn sm ghost" id="whosOn">🟢 Who’s on now</button>' : ''}
+        ${(MSG_LEADERSHIP.includes(S.user.role) || MSG_MANAGERS.includes(S.user.role)) ? '<button class="btn sm ghost" id="whosOn">🟢 On shift now</button>' : ''}
         ${isLead ? `<button class="btn sm ghost" id="chatScopeToggle">${scopeAll ? '← My groups' : 'All groups (audit)'}</button>` : ''}
         <button class="btn" id="chatNew">＋ New group</button>
       </div></div>
@@ -10396,39 +10396,83 @@ async function renderChatList() {
   $('view').querySelectorAll('[data-cg]').forEach(c => c.onclick = () => { S.chatGroup = c.dataset.cg; renderMessages(); });
 }
 
-// ── "Who's on now" roster (managers) ────────────────────────────────────────
-// A live list of the manager's staff split into Online / Offline, grouped by store.
-// Refreshes in place as presence events arrive (refreshPresenceRoster).
-let _rosterStaff = null;   // cached roster rows while the modal is open
+// ── "On shift now" roster (managers) — the owner's "who can I call right now" view ──
+// Leads with who is CLOCKED IN (the reliable working signal), grouped by the store
+// they're on shift at, each with an elapsed-time label, an on-break chip, a live online
+// dot, and call buttons. A second group lists anyone online (app open) but NOT clocked
+// in, so off-shift leads stay reachable. Clock-in/out isn't a presence event, so we
+// re-poll on a timer while the modal is open; online dots repaint live from presence.
+let _shiftData = null;     // { onShift:[], online:[] } while the modal is open
+let _shiftTimer = null;
 async function openPresenceRoster() {
   const host = $('modalHost');
   host.innerHTML = `<div class="modal-bg"><div class="modal">
-    <div class="row-between"><h3 style="margin:0">🟢 Who’s on now</h3><button class="btn sm ghost" id="roClose">Close</button></div>
+    <div class="row-between"><h3 style="margin:0">🟢 On shift now</h3><button class="btn sm ghost" id="roClose">Close</button></div>
     <div class="pres-count-pill" id="roCount" style="margin:.3rem 0 .2rem">Loading…</div>
     <div class="pres-roster" id="roBody"></div>
   </div></div>`;
-  const close = () => { host.innerHTML = ''; _rosterStaff = null; };
+  const close = () => { if (_shiftTimer) clearInterval(_shiftTimer); _shiftTimer = null; host.innerHTML = ''; _shiftData = null; };
   $('roClose').onclick = close;
   host.querySelector('.modal-bg').onclick = (e) => { if (e.target === host.querySelector('.modal-bg')) close(); };
-  try { const r = await api('/messages/presence/roster'); _rosterStaff = r.staff || []; }
-  catch (e) { $('roBody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-  drawRoster();
+  await loadShiftRoster();
+  // Re-poll while open so clock-in/out (not a presence event) stays current; stop if closed.
+  _shiftTimer = setInterval(() => { if ($('roBody')) loadShiftRoster(); else { clearInterval(_shiftTimer); _shiftTimer = null; } }, 20000);
 }
-function drawRoster() {
-  const body = $('roBody'); if (!body || !_rosterStaff) return;
-  // Mark each row's current online state from live presence, then split.
-  const rows = _rosterStaff.map(s => ({ ...s, online: isUserOnline(s.id) }));
-  const on = rows.filter(r => r.online), off = rows.filter(r => !r.online);
-  if ($('roCount')) $('roCount').innerHTML = `<b>${on.length}</b> online · ${off.length} offline · ${rows.length} total`;
-  const rowHtml = (r) => `<div class="pr-row ${r.online ? 'on' : 'off'}"><span class="pres-dot ${r.online ? 'on' : 'off'}" data-presence="${r.id}"></span><span class="pr-name">${esc(r.name)}</span><span class="pr-role">${esc(roleLabel(r.role))}${r.location ? ' · ' + esc(shortLoc(r.location)) : ''}</span>${r.online ? `<button class="call-ring-btn" data-call="${r.id}" data-name="${esc(r.name)}" title="Voice call ${esc(r.name)}">📞</button><button class="call-ring-btn" data-vcall="${r.id}" data-name="${esc(r.name)}" title="Video call ${esc(r.name)}">📹</button>` : ''}</div>`;
-  body.innerHTML =
-    (on.length ? `<div class="pr-group">Online — ${on.length}</div>${on.map(rowHtml).join('')}` : '<div class="pr-group">Online — 0</div><div class="empty" style="padding:.5rem">No one is online right now.</div>') +
-    (off.length ? `<div class="pr-group">Offline — ${off.length}</div>${off.map(rowHtml).join('')}` : '');
+async function loadShiftRoster() {
+  let shift, roster;
+  try {
+    [shift, roster] = await Promise.all([
+      api('/messages/presence/on-shift'),
+      api('/messages/presence/roster').catch(() => ({ staff: [] })),   // for the "online, off shift" extras
+    ]);
+  } catch (e) { if ($('roBody')) $('roBody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const onShift = shift.staff || [];
+  const onShiftIds = new Set(onShift.map(s => s.id));
+  const online = (roster.staff || []).filter(s => isUserOnline(s.id) && !onShiftIds.has(s.id));
+  _shiftData = { onShift, online };
+  drawShiftRoster();
+}
+// Human elapsed time since an ISO clock-in — tz-independent ("2h 15m", "40m").
+function shiftElapsed(iso) {
+  const ms = Date.now() - new Date(iso).getTime();
+  if (!(ms >= 0)) return '';
+  const m = Math.floor(ms / 60000), h = Math.floor(m / 60);
+  return h ? `${h}h ${m % 60}m` : `${m}m`;
+}
+function drawShiftRoster() {
+  const body = $('roBody'); if (!body || !_shiftData) return;
+  const { onShift, online } = _shiftData;
+  const onBreak = onShift.filter(s => s.on_break).length;
+  if ($('roCount')) $('roCount').innerHTML = `<b>${onShift.length}</b> on shift${onBreak ? ` · ${onBreak} on break` : ''}${online.length ? ` · ${online.length} online (off shift)` : ''}`;
+  const callBtns = (s) => `<button class="call-ring-btn" data-call="${s.id}" data-name="${esc(s.name)}" title="Voice call ${esc(s.name)}">📞</button><button class="call-ring-btn" data-vcall="${s.id}" data-name="${esc(s.name)}" title="Video call ${esc(s.name)}">📹</button>`;
+  const shiftRow = (s) => {
+    const el = shiftElapsed(s.clock_in), on = isUserOnline(s.id);
+    return `<div class="pr-row ${on ? 'on' : 'off'}">
+      <span class="pres-dot ${on ? 'on' : 'off'}" data-presence="${s.id}" title="${on ? 'App open' : 'App not open'}"></span>
+      <span class="pr-name">${esc(s.name)}${s.on_break ? ' <span class="shift-chip brk">on break</span>' : ''}</span>
+      <span class="pr-role">${esc(roleLabel(s.role))}${s.location ? ' · ' + esc(shortLoc(s.location)) : ''}${el ? ' · ⏱ ' + el : ''}</span>
+      ${callBtns(s)}</div>`;
+  };
+  const onlineRow = (s) => `<div class="pr-row on">
+      <span class="pres-dot on" data-presence="${s.id}"></span>
+      <span class="pr-name">${esc(s.name)}</span>
+      <span class="pr-role">${esc(roleLabel(s.role))}${s.location ? ' · ' + esc(shortLoc(s.location)) : ''}</span>
+      ${callBtns(s)}</div>`;
+  let shiftHtml;
+  if (!onShift.length) {
+    shiftHtml = '<div class="empty" style="padding:.5rem">No one is clocked in right now.</div>';
+  } else {
+    const byLoc = {};
+    onShift.forEach(s => { const k = s.location || 'Unassigned'; (byLoc[k] = byLoc[k] || []).push(s); });
+    shiftHtml = Object.keys(byLoc).sort().map(loc =>
+      `<div class="pr-group">${esc(loc)} — ${byLoc[loc].length}</div>${byLoc[loc].map(shiftRow).join('')}`).join('');
+  }
+  body.innerHTML = shiftHtml + (online.length ? `<div class="pr-group">📱 Online · off shift — ${online.length}</div>${online.map(onlineRow).join('')}` : '');
   body.querySelectorAll('[data-call]').forEach(b => b.onclick = () => startCall({ kind: 'dm', to: +b.dataset.call, label: b.dataset.name }, false));
   body.querySelectorAll('[data-vcall]').forEach(b => b.onclick = () => startCall({ kind: 'dm', to: +b.dataset.vcall, label: b.dataset.name }, true));
 }
-// Called by repaintPresence when a presence event arrives — re-split if the modal is open.
-function refreshPresenceRoster() { if (_rosterStaff && $('roBody')) drawRoster(); }
+// Called by repaintPresence when a presence event arrives — repaint dots/rows if open.
+function refreshPresenceRoster() { if (_shiftData && $('roBody')) drawShiftRoster(); }
 
 // Highlight @Name mentions in an already-HTML-escaped chat body. `rows` is the member list
 // (d.reads: {user_id,name}); a mention of the current user gets the stronger ".me" style.
