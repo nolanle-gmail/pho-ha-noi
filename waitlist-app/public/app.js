@@ -1610,16 +1610,75 @@ async function renderMySchedule() {
     <div class="section-head"><h2>${team ? 'Team Schedule' : 'My Schedule'}</h2>
       <div style="display:flex;gap:.3rem;align-items:center"><button class="btn ghost" data-snav="-1">‹</button><span style="font-weight:700">${esc(schedRangeLabel(d))}</span><button class="btn ghost" data-snav="1">›</button></div></div>
     ${scopeToggle}
-    ${team ? '' : '<button class="btn" id="reqTimeOff" style="margin:0 0 .8rem">🏖 Request time off</button>'}
+    ${team ? '' : '<div style="display:flex;gap:.5rem;flex-wrap:wrap;margin:0 0 .8rem"><button class="btn ghost" id="subAvail">📅 Submit availability</button><button class="btn" id="reqTimeOff">🏖 Request time off</button></div>'}
     <div class="subnav" style="margin:0 0 1rem;position:static">${pill('daily', 'Day')}${pill('weekly', 'Week')}${pill('biweekly', 'Bi-weekly')}${pill('monthly', 'Month')}</div>
     <div class="stats"><div class="stat"><div class="label">${team ? 'Shifts (team)' : 'Shifts'}</div><div class="value">${work.length}</div></div><div class="stat"><div class="label">${team ? 'Hours (team)' : 'Scheduled'}</div><div class="value">${fmtHrs(totalMin)}</div></div></div>
     <div class="sched-list">${(d.days || []).map(dayCard).join('') || '<div class="empty">No schedule for this period.</div>'}</div>
-    ${team ? '' : '<div id="myReqList"></div>'}`;
+    ${team ? '' : '<div id="myAvailList"></div><div id="myReqList"></div>'}`;
   v.querySelectorAll('[data-sk]').forEach(b => b.onclick = () => { S.schedKind = b.dataset.sk; renderMySchedule(); });
   v.querySelectorAll('[data-snav]').forEach(b => b.onclick = () => schedNav(+b.dataset.snav));
   v.querySelectorAll('[data-scope]').forEach(b => b.onclick = () => { S.schedScope = b.dataset.scope; renderMySchedule(); });
   if ($('reqTimeOff')) $('reqTimeOff').onclick = () => staffLeaveModal();
-  if (!team) renderMyLeaveReqs();
+  if ($('subAvail')) $('subAvail').onclick = () => staffAvailModal();
+  if (!team) { renderMyAvail(); renderMyLeaveReqs(); }
+}
+
+// The staff member's own upcoming availability offers, listed under My Schedule.
+async function renderMyAvail() {
+  const host = $('myAvailList'); if (!host) return;
+  let d; try { d = await api('/myschedule/availability/mine'); } catch { return; }
+  const rows = d.availability || [];
+  if (!rows.length) { host.innerHTML = ''; return; }
+  const dd = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  host.innerHTML = `<h3 style="margin:1.4rem 0 .5rem">📅 My availability</h3>
+    ${rows.map(r => `<div class="req-row"><div><strong>${dd(r.avail_date)}</strong> · <span class="sched-avail">🟢 ${schedTo12h(r.start_time)} – ${schedTo12h(r.end_time)}</span>${r.note ? `<div class="muted" style="font-size:.8rem">${esc(r.note)}</div>` : ''}</div><button class="btn ghost sm" data-avwd="${r.id}">Withdraw</button></div>`).join('')}`;
+  host.querySelectorAll('[data-avwd]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await api('/myschedule/availability/' + b.dataset.avwd + '/withdraw', { method: 'POST' }); toast('Availability withdrawn'); renderMyAvail(); }
+    catch (e) { b.disabled = false; toast(e.message); }
+  });
+}
+
+// Staff modal to submit one or more availability blocks (date + from–to).
+function staffAvailModal() {
+  const host = $('modalHost');
+  const today = new Date().toISOString().slice(0, 10);
+  const rowHtml = () => `<div class="av-row" data-arow="1" style="border:1px solid var(--line,#ddd);border-radius:10px;padding:.6rem;margin-bottom:.6rem">
+      <label class="fld">Date<input class="av-date" type="date" value="${today}" min="${today}" /></label>
+      <div style="display:flex;gap:.5rem">
+        <label class="fld" style="flex:1">From<input class="av-start" type="time" value="09:00" /></label>
+        <label class="fld" style="flex:1">To<input class="av-end" type="time" value="15:00" /></label>
+      </div>
+      <label class="fld">Note (optional)<input class="av-note" maxlength="300" placeholder="e.g. can open" /></label>
+      <button type="button" class="btn ghost sm av-del">Remove</button>
+    </div>`;
+  host.innerHTML = `<div class="modal-bg"><div class="modal"><h3>Submit availability</h3>
+    <p class="muted" style="font-size:.85rem;margin:.1rem 0 .7rem">Let your managers know when you're free to work extra on a day you're not scheduled.</p>
+    <div class="err" id="mErr" style="display:none"></div>
+    <div id="avRows">${rowHtml()}</div>
+    <button type="button" class="btn ghost sm" id="avAdd" style="margin-bottom:.4rem">+ Add another day</button>
+    <div class="actions"><button class="btn ghost" id="mCancel">Cancel</button><button class="btn" id="mOk">Submit</button></div>
+  </div></div>`;
+  const close = () => host.innerHTML = '';
+  const wireRow = (row) => { row.querySelector('.av-del').onclick = () => { if (host.querySelectorAll('[data-arow]').length > 1) row.remove(); }; };
+  host.querySelectorAll('[data-arow]').forEach(wireRow);
+  $('avAdd').onclick = () => { const w = document.createElement('div'); w.innerHTML = rowHtml(); const row = w.firstElementChild; $('avRows').appendChild(row); wireRow(row); };
+  $('mCancel').onclick = close;
+  host.querySelector('.modal-bg').onclick = (e) => { if (e.target.classList.contains('modal-bg')) close(); };
+  $('mOk').onclick = async () => {
+    const err = $('mErr');
+    const blocks = [...host.querySelectorAll('[data-arow]')].map(r => ({
+      date: r.querySelector('.av-date').value,
+      start_time: r.querySelector('.av-start').value,
+      end_time: r.querySelector('.av-end').value,
+      note: r.querySelector('.av-note').value.trim(),
+    }));
+    if (blocks.some(b => !b.date || !b.start_time || !b.end_time)) { err.style.display = ''; err.textContent = 'Each block needs a date, a start and an end time.'; return; }
+    if (blocks.some(b => b.end_time <= b.start_time)) { err.style.display = ''; err.textContent = 'Each block’s end time must be after its start time.'; return; }
+    $('mOk').disabled = true;
+    try { const r = await api('/myschedule/availability', { method: 'POST', body: JSON.stringify({ blocks }) }); close(); toast(`Availability submitted — ${r.count} ${r.count === 1 ? 'day' : 'days'}`); renderMyAvail(); }
+    catch (e) { err.style.display = ''; err.textContent = e.message; $('mOk').disabled = false; }
+  };
 }
 
 // The staff member's own time-off requests, listed under My Schedule.

@@ -846,6 +846,26 @@ function migrate() {
     CREATE INDEX IF NOT EXISTS idx_leave_req_status ON leave_requests(status, location_id);
     CREATE INDEX IF NOT EXISTS idx_leave_req_user ON leave_requests(user_id, created_at);
 
+    -- Staff availability offers: "I'm free to work extra on a day I'm not normally
+    -- scheduled." Purely informational (no approve/reject, writes no shift) — it tells
+    -- managers/leads/HR a person is available so they can CHOOSE to schedule them. Each
+    -- row is one date + a from–to window. location_id = the submitter's home store at
+    -- submit time (for notification routing); the offer surfaces on every store they
+    -- work at. status flips to 'withdrawn' when the staffer takes it back.
+    CREATE TABLE IF NOT EXISTS availability_offers (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      location_id INTEGER REFERENCES locations(id),   -- submitter's home store at submit time
+      avail_date  TEXT NOT NULL,                       -- ISO date (YYYY-MM-DD)
+      start_time  TEXT NOT NULL,                       -- HH:MM (24h)
+      end_time    TEXT NOT NULL,                       -- HH:MM (24h), after start_time
+      note        TEXT,
+      status      TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','withdrawn')),
+      created_at  TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_avail_user ON availability_offers(user_id, avail_date);
+    CREATE INDEX IF NOT EXISTS idx_avail_date ON availability_offers(avail_date, status);
+
     -- Central-Kitchen distribution: a store's raw-food order to the Central Kitchen,
     -- tracked as one unit with its CK-first / vendor-fallback split. The CK portion
     -- (ck_qty) moves through this row's own ship→receive lifecycle; the shortfall

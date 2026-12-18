@@ -3676,10 +3676,12 @@ async function renderMySchedule() {
       </div>
       <div class="week-label">Week of <strong>${fmtDay(days[0])}</strong> – <strong>${fmtDay(days[6])}</strong>, ${days[6].slice(0, 4)}</div>
       <span class="badge ${overWeek ? 'out' : (weekH ? 'ok' : 'gray')}" title="Hours scheduled this week">${fmtH(weekH)}h / ${WEEKLY_MAX}h</span>
+      <button class="btn sm ghost" id="subAvail" title="Tell your managers you're free to work on a day you're not normally scheduled">📅 Submit availability</button>
       <button class="btn sm" id="reqTimeOff">🏖 Request time off</button>
     </div>
     ${warn}
     <div class="myweek">${days.map((d, i) => dayCard(d, i)).join('')}</div>
+    <div id="myAvailList"></div>
     <div id="myReqList"></div>
     <p class="sub" style="color:var(--muted);margin-top:.6rem;font-size:.8rem">Limits: <strong>${DAILY_MAX}h/day</strong>, <strong>${WEEKLY_MAX}h/week</strong>. Days over the limit are flagged ⚠. Only a manager can change a shift.</p>`;
 
@@ -3687,7 +3689,75 @@ async function renderMySchedule() {
   $('wkNext').onclick = () => { S.mySchedWeek = addDaysIso(data.week_start, 7); renderMySchedule(); };
   $('wkToday').onclick = () => { S.mySchedWeek = null; renderMySchedule(); };
   $('reqTimeOff').onclick = () => leaveRequestModal();
+  $('subAvail').onclick = () => availabilityModal();
+  renderMyAvailability();
   renderMyLeaveRequests();
+}
+
+// The staff member's own upcoming availability offers, shown under My Schedule with a
+// Withdraw action. Informational — managers decide whether to schedule from it.
+async function renderMyAvailability() {
+  const host = $('myAvailList'); if (!host) return;
+  let d; try { d = await api('/schedule/availability/mine'); } catch { return; }
+  const rows = d.availability || [];
+  if (!rows.length) { host.innerHTML = ''; return; }
+  host.innerHTML = `<h3 style="margin:1.4rem 0 .5rem">📅 My availability <span class="sub" style="color:var(--muted);font-weight:400;font-size:.85rem">— days you told managers you can work extra</span></h3>
+    <div class="twrap"><table><thead><tr><th>Day</th><th>Available</th><th>Note</th><th></th></tr></thead><tbody>
+    ${rows.map(r => `<tr>
+      <td>${fmtDay(r.avail_date)}</td>
+      <td><span class="badge ok">🟢 ${esc(to12h(r.start_time))}–${esc(to12h(r.end_time))}</span></td>
+      <td class="sub" style="color:var(--muted)">${esc(r.note || '')}</td>
+      <td style="text-align:right"><button class="btn sm ghost danger" data-avwithdraw="${r.id}">Withdraw</button></td>
+    </tr>`).join('')}
+    </tbody></table></div>`;
+  host.querySelectorAll('[data-avwithdraw]').forEach(b => b.onclick = async () => {
+    if (!confirm('Withdraw this availability? Managers will no longer see it.')) return;
+    b.disabled = true;
+    try { await api('/schedule/availability/' + b.dataset.avwithdraw + '/withdraw', { method: 'POST' }); toast('Availability withdrawn.'); renderMyAvailability(); }
+    catch (e) { b.disabled = false; toast(e.message, true); }
+  });
+}
+
+// Modal to submit one or more availability blocks (date + from–to). Staff can add
+// several rows at once (e.g. "Sat 9–3" and "Sun 5–9") and submit them together.
+function availabilityModal() {
+  const host = $('modalHost');
+  const today = todayIso();
+  const rowHtml = () => `<div class="avail-row" data-arow="1">
+      <label>Date<input class="av-date" type="date" value="${today}" min="${today}" /></label>
+      <label>From<input class="av-start" type="time" value="09:00" /></label>
+      <label>To<input class="av-end" type="time" value="15:00" /></label>
+      <label class="av-note-wrap">Note <span style="color:var(--muted);font-weight:400">(optional)</span><input class="av-note" maxlength="300" placeholder="e.g. can open" /></label>
+      <button type="button" class="av-del btn sm ghost" title="Remove this block">✕</button>
+    </div>`;
+  host.innerHTML = `<div class="modal-bg"><div class="modal modal-wide"><h3>Submit availability</h3>
+    <p class="sub" style="color:var(--muted);margin:.1rem 0 .7rem">Let your managers and leads know when you're free to pick up extra hours on days you're not scheduled. Pick a date and the time block you're available.</p>
+    <div class="err" id="mErr"></div>
+    <div id="avRows">${rowHtml()}</div>
+    <button type="button" class="btn sm ghost" id="avAdd" style="margin:.3rem 0 .2rem">+ Add another day</button>
+    <div class="actions"><button class="btn ghost" id="mCancel">Cancel</button><button class="btn" id="mOk">Submit availability</button></div>
+  </div></div>`;
+  const close = () => host.innerHTML = '';
+  const wireRow = (row) => { row.querySelector('.av-del').onclick = () => { if (host.querySelectorAll('[data-arow]').length > 1) row.remove(); }; };
+  host.querySelectorAll('[data-arow]').forEach(wireRow);
+  $('avAdd').onclick = () => { const w = document.createElement('div'); w.innerHTML = rowHtml(); const row = w.firstElementChild; $('avRows').appendChild(row); wireRow(row); };
+  $('mCancel').onclick = close;
+  host.querySelector('.modal-bg').onclick = (e) => { if (e.target.classList.contains('modal-bg')) close(); };
+  $('mOk').onclick = async () => {
+    const blocks = [...host.querySelectorAll('[data-arow]')].map(r => ({
+      date: r.querySelector('.av-date').value,
+      start_time: r.querySelector('.av-start').value,
+      end_time: r.querySelector('.av-end').value,
+      note: r.querySelector('.av-note').value.trim(),
+    }));
+    if (blocks.some(b => !b.date || !b.start_time || !b.end_time)) { $('mErr').textContent = 'Each block needs a date, a start and an end time.'; return; }
+    if (blocks.some(b => b.end_time <= b.start_time)) { $('mErr').textContent = 'Each block’s end time must be after its start time.'; return; }
+    $('mOk').disabled = true;
+    try {
+      const r = await api('/schedule/availability', { method: 'POST', body: JSON.stringify({ blocks }) });
+      close(); toast(`Availability submitted — ${r.count} ${r.count === 1 ? 'day' : 'days'}. Your managers have been notified.`); renderMyAvailability();
+    } catch (e) { $('mErr').textContent = e.message; $('mOk').disabled = false; }
+  };
 }
 
 // The staff member's own recent time-off requests, shown under My Schedule.
@@ -4387,8 +4457,13 @@ async function renderLocSchedule() {
       const dur = s.all_day ? 'all day' : `${fmtH(leaveHoursOf(s))}h${s.start_time ? ` · ${s.start_time}–${s.end_time}` : ''}`;
       return `<div class="leave-card ${m.chip} away-leave" title="${esc(m.label)} — ${dur} · time off (home: ${esc(shortLoc(s.location_name))})">${m.icon} <b>${esc(m.label)}</b> <span class="leave-dur">${dur}</span><span class="leave-awayloc">home: ${esc(shortLoc(s.location_name))}</span></div>`;
     }).join('');
+    // Availability offers for this person on this day — a green band showing they told
+    // managers they're free to work. Informational; editors can click to open the shift
+    // modal prefilled with that date + time (one-click convert the offer into a shift).
+    const availCards = (st.availability || []).filter(a => a.avail_date === day).map(a =>
+      `<div class="avail-card${canEdit ? ' editable' : ''}" data-avail="${a.id}" data-availstaff="${st.id}" data-availday="${day}" data-availstart="${esc(a.start_time)}" data-availend="${esc(a.end_time)}" title="${esc(st.name)} is available ${esc(to12h(a.start_time))}–${esc(to12h(a.end_time))}${a.note ? ' · ' + esc(a.note) : ''}${canEdit ? ' — click to schedule' : ''}">🟢 <b>Available</b> <span class="avail-dur">${esc(to12h(a.start_time))}–${esc(to12h(a.end_time))}</span></div>`).join('');
     const add = canEdit ? `<button class="shift-add" data-add="${st.id}" data-day="${day}" title="Add shift">+</button>` : '';
-    return `<td class="sched-cell${dayTotal > DAILY_MAX ? ' cell-over' : ''}">${hereCards}${leaveCards}${awayLeaveCards}${awayCards}${add}</td>`;
+    return `<td class="sched-cell${dayTotal > DAILY_MAX ? ' cell-over' : ''}">${hereCards}${leaveCards}${awayLeaveCards}${awayCards}${availCards}${add}</td>`;
   };
   // Under each staff name: total scheduled hours (the week, or the day in Day view)
   // and the resulting pay (hours × their pay rate).
@@ -4815,6 +4890,12 @@ async function renderLocSchedule() {
       const st = data.staff.find(x => x.id == b.dataset.copyday);
       if (st) copyDayModal(st, data.location, days, dayMode ? S.schedDay : null);
     });
+    // Click an availability band → open the shift modal for that person/day, prefilled with
+    // the offered window, so the manager can schedule the extra hours in one step.
+    $('locBody').querySelectorAll('[data-avail]').forEach(c => c.onclick = () => {
+      const st = data.staff.find(x => x.id == c.dataset.availstaff);
+      if (st) shiftModal(st, c.dataset.availday, null, jobs, data.location, { defaultStart: c.dataset.availstart, defaultEnd: c.dataset.availend });
+    });
   }
   // Freeze the schedule controls (week nav + filters) and the day-header row so the manager
   // can scroll the staff list and still see the week, the filters, and which column is which
@@ -5040,10 +5121,16 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
     const m = LEAVE_META[lv.kind] || { label: lv.kind, icon: '⚠' };
     return `${m.icon} ${m.label}`;
   };
+  // Availability the person OFFERED for this day (they told managers they can work extra).
+  // Returns a "9:00a–3:00p" style window list, or '' when they offered nothing this day.
+  const availWindowsFor = (s) => ((s && s.availability) || []).filter(a => a.avail_date === dayIso)
+    .map(a => `${to12h(a.start_time)}–${to12h(a.end_time)}`);
   const setStaffWarn = () => {
     const el = $('s_staff_warn'); if (!el) return;
     const note = (cur && cur.id) ? leaveNoteFor(cur) : '';
-    if (note) { el.innerHTML = `⚠ <b>${esc(cur.name)}</b> is on <b>${esc(note)}</b> this day — they're not available. Scheduling anyway overlaps their approved time off.`; el.hidden = false; }
+    const avail = (cur && cur.id) ? availWindowsFor(cur) : [];
+    if (note) { el.className = 'sched-unavail-warn'; el.innerHTML = `⚠ <b>${esc(cur.name)}</b> is on <b>${esc(note)}</b> this day — they're not available. Scheduling anyway overlaps their approved time off.`; el.hidden = false; }
+    else if (avail.length) { el.className = 'sched-avail-note'; el.innerHTML = `🟢 <b>${esc(cur.name)}</b> submitted availability this day: <b>${esc(avail.join(', '))}</b>. Set the shift within that window.`; el.hidden = false; }
     else { el.hidden = true; el.innerHTML = ''; }
   };
   let cur = staff || { id: null, name: '', shifts: [], hourly_rate: 0 };
@@ -5065,7 +5152,7 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
     <div class="err" id="mErr"></div>
     ${showStaffPicker ? `<div class="form-grid"><label style="grid-column:1/-1">Staff <span style="color:var(--muted);font-weight:400">(${roleMode ? 'pick who works this role' : 'reassign to a different person'})</span><select id="s_staff">
         ${roleMode ? '<option value="">— Pick a staff member —</option>' : ''}
-        ${staffList.map(s => { const lv = leaveNoteFor(s); return `<option value="${s.id}"${reassign && String(s.id) === String(cur.id) ? ' selected' : ''}>${esc(s.name)}${s.job_title ? ` · ${esc(s.job_title)}` : (s.role ? ` · ${esc(roleLabel(s.role))}` : '')}${lv ? ` — ⚠ ${esc(lv)} · not available` : ''}</option>`; }).join('')}
+        ${staffList.map(s => { const lv = leaveNoteFor(s); const av = lv ? [] : availWindowsFor(s); return `<option value="${s.id}"${reassign && String(s.id) === String(cur.id) ? ' selected' : ''}>${esc(s.name)}${s.job_title ? ` · ${esc(s.job_title)}` : (s.role ? ` · ${esc(roleLabel(s.role))}` : '')}${lv ? ` — ⚠ ${esc(lv)} · not available` : (av.length ? ` — 🟢 available ${esc(av.join(', '))}` : '')}</option>`; }).join('')}
       </select><div id="s_staff_warn" class="sched-unavail-warn" hidden></div></label></div>` : ''}
     <div class="form-grid"><label style="grid-column:1/-1">Type<select id="s_kind">
         <option value="work">Work Shift</option>
@@ -5082,8 +5169,8 @@ function shiftModal(staff, dayIso, shift, jobs, location, opts = {}) {
       <label id="leaveHoursWrap" hidden>Hours<input id="s_leave_hours" type="number" min="0.5" step="0.5" value="${esc(shift && shift.leave_hours != null ? shift.leave_hours : 8)}" /></label>
     </div>
     <div class="form-grid" id="timeRow">
-      <label>Start${timeField('s_start', (shift && shift.start_time) || '10:00')}</label>
-      <label>End${timeField('s_end', (shift && shift.end_time) || '18:00')}</label>
+      <label>Start${timeField('s_start', (shift && shift.start_time) || opts.defaultStart || '10:00')}</label>
+      <label>End${timeField('s_end', (shift && shift.end_time) || opts.defaultEnd || '18:00')}</label>
     </div>
     <div class="form-grid"><label style="grid-column:1/-1">Notes<input id="s_notes" value="${esc(shift && shift.notes || '')}" placeholder="Optional" /></label></div>
     <div id="workOnly">

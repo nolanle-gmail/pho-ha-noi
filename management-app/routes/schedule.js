@@ -323,6 +323,75 @@ router.post('/leave-requests/:id/decide', svcKeyOrJwt, (req, res) => {
   res.json({ success: true, status: decision });
 });
 
+// ── Availability offers ──────────────────────────────────────────────────────
+// Staff tell their managers/leads/HR they're FREE to work on day(s) they're not
+// normally scheduled (e.g. a Mon–Fri server offering Saturday 9–3). Informational
+// only: no approve/reject, writes no shift — a manager then decides whether to
+// schedule them. Shares the leave-request auth (svcKeyOrJwt + schedActor) so both
+// the Management console and the Staff app can submit.
+const isValidTime = (s) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(s || '')) ? String(s) : null;
+const AVAIL_MAX_BLOCKS = 20;   // per submission
+const avail12 = (hhmm) => { const [h, m] = String(hhmm).split(':').map(Number); const ap = h < 12 ? 'a' : 'p'; const h12 = ((h + 11) % 12) + 1; return `${h12}:${String(m).padStart(2, '0')}${ap}`; };
+const availDateLabel = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+
+// Staff: submit one or more availability blocks (one date + from–to each).
+router.post('/availability', svcKeyOrJwt, (req, res) => {
+  const u = schedActor(req);
+  if (!u) return res.status(401).json({ error: 'Unknown staff member.' });
+  // Accept {blocks:[{date,start_time,end_time,note}]} or a single flat block.
+  let blocks = Array.isArray(req.body.blocks) ? req.body.blocks : [req.body];
+  blocks = blocks.filter(b => b && (b.date || b.avail_date));
+  if (!blocks.length) return res.status(400).json({ error: 'Add at least one time you’re available.' });
+  if (blocks.length > AVAIL_MAX_BLOCKS) return res.status(400).json({ error: `At most ${AVAIL_MAX_BLOCKS} availability blocks at once.` });
+  const today = localDate(locTz(u.location_id));
+  const clean = [];
+  for (const b of blocks) {
+    const date = isValidDate(b.date || b.avail_date);
+    const start = isValidTime(b.start_time);
+    const end = isValidTime(b.end_time);
+    if (!date) return res.status(400).json({ error: 'Pick a valid date for each availability block.' });
+    if (date < today) return res.status(400).json({ error: 'Availability can only be for today or a future date.' });
+    if (!start || !end) return res.status(400).json({ error: 'Each block needs a valid start and end time.' });
+    if (end <= start) return res.status(400).json({ error: 'Each block’s end time must be after its start time.' });
+    clean.push({ date, start, end, note: (b.note || '').toString().trim().slice(0, 300) || null });
+  }
+  const ins = db.prepare(`INSERT INTO availability_offers (user_id, location_id, avail_date, start_time, end_time, note) VALUES (?,?,?,?,?,?)`);
+  const ids = [];
+  db.exec('BEGIN');
+  try { for (const c of clean) ids.push(ins.run(u.id, u.location_id || null, c.date, c.start, c.end, c.note).lastInsertRowid); db.exec('COMMIT'); }
+  catch (e) { db.exec('ROLLBACK'); return res.status(500).json({ error: 'Could not save your availability.' }); }
+  // Ping the same people who review time off: local managers/leads + all HR + named admin(s).
+  const summary = clean.map(c => `${availDateLabel(c.date)} ${avail12(c.start)}–${avail12(c.end)}`).join('; ');
+  const recipients = new Set([...requestApprovers(u.location_id), ...extraApprovers()]);
+  for (const mgr of recipients) {
+    try { notify(u.id, mgr, 'Availability submitted', `${u.name} is available to work extra: ${summary}. It shows on the schedule — a green band in By-staff view and in the staff picker in By-role view.`); } catch { /* */ }
+  }
+  res.json({ success: true, count: ids.length, ids });
+});
+
+// Staff: my own upcoming availability (active, today onward).
+router.get('/availability/mine', svcKeyOrJwt, (req, res) => {
+  const u = schedActor(req);
+  if (!u) return res.status(401).json({ error: 'Unknown staff member.' });
+  const today = localDate(locTz(u.location_id));
+  const rows = db.prepare(`SELECT id, avail_date, start_time, end_time, note, status, created_at
+    FROM availability_offers WHERE user_id=? AND status='active' AND avail_date >= ?
+    ORDER BY avail_date, start_time LIMIT 200`).all(u.id, today);
+  res.json({ availability: rows });
+});
+
+// Staff: withdraw one of my own offers.
+router.post('/availability/:id/withdraw', svcKeyOrJwt, (req, res) => {
+  const u = schedActor(req);
+  if (!u) return res.status(401).json({ error: 'Unknown staff member.' });
+  const row = db.prepare(`SELECT * FROM availability_offers WHERE id=?`).get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Not found.' });
+  if (Number(row.user_id) !== Number(u.id)) return res.status(403).json({ error: 'That’s not your availability.' });
+  if (row.status !== 'active') return res.json({ success: true });   // already withdrawn — idempotent
+  db.prepare(`UPDATE availability_offers SET status='withdrawn' WHERE id=?`).run(row.id);
+  res.json({ success: true });
+});
+
 router.use(verifyToken);
 
 const ownsLocation = (req, locId) => userCanAccessLocation(req, locId);
@@ -732,6 +801,19 @@ function shiftsForUsers(userIds, weekStartIso, { publishedOnly = false } = {}) {
   }
   return byUser;
 }
+// Active availability offers for a set of users within a week (Sat..Fri), keyed by
+// user_id — attached to the week grid so managers see who offered extra hours.
+function availabilityForUsers(userIds, weekStartIso) {
+  if (!userIds.length) return {};
+  const end = addDays(weekStartIso, 6);
+  const ph = userIds.map(() => '?').join(',');
+  const rows = db.prepare(`SELECT id, user_id, avail_date, start_time, end_time, note
+    FROM availability_offers WHERE status='active' AND user_id IN (${ph}) AND avail_date BETWEEN ? AND ?
+    ORDER BY avail_date, start_time`).all(...userIds, weekStartIso, end);
+  const by = {};
+  for (const r of rows) (by[r.user_id] = by[r.user_id] || []).push(r);
+  return by;
+}
 
 router.get('/week', requireRole(ROLES.MANAGE), (req, res) => {
   const locId = parseInt(req.query.location_id, 10);
@@ -743,6 +825,7 @@ router.get('/week', requireRole(ROLES.MANAGE), (req, res) => {
   const ws = weekStart(req.query.week);
   const staff = locationStaff(locId);
   const byUser = shiftsForUsers(staff.map(s => s.id), ws);
+  const availBy = availabilityForUsers(staff.map(s => s.id), ws);
   const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
   // Read/unread: has each staffer opened THEIR schedule for this week since it last
   // changed? seen_at (their last view of this week) vs the newest shift that week.
@@ -767,7 +850,7 @@ router.get('/week', requireRole(ROLES.MANAGE), (req, res) => {
       const shifts = byUser[s.id] || [];
       const lastChange = shifts.reduce((mx, x) => { const ts = x.updated_at || x.created_at; return ts && ts > mx ? ts : mx; }, '');
       const seen_at = seenBy[s.id] || null;
-      return { ...s, shifts, seen_at, has_schedule: shifts.length > 0, schedule_seen: !!seen_at && (!lastChange || seen_at >= lastChange) };
+      return { ...s, shifts, availability: availBy[s.id] || [], seen_at, has_schedule: shifts.length > 0, schedule_seen: !!seen_at && (!lastChange || seen_at >= lastChange) };
     }),
   });
 });

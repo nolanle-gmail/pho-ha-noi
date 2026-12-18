@@ -57,4 +57,18 @@ router.post('/leave-requests/:id/decide', (req, res) => {
   proxy(res, `/api/schedule/leave-requests/${encodeURIComponent(req.params.id)}/decide?${asParam(req)}`, { method: 'POST', body: JSON.stringify(req.body || {}) });
 });
 
+// ── Availability offers (proxied to Management, acting "as" the signed-in staff) ──
+router.post('/availability', (req, res) => {
+  if (!hasEmail(req, res)) return;
+  proxy(res, `/api/schedule/availability?${asParam(req)}`, { method: 'POST', body: JSON.stringify(req.body || {}) });
+});
+router.get('/availability/mine', (req, res) => {
+  if (!hasEmail(req, res)) return;
+  proxy(res, `/api/schedule/availability/mine?${asParam(req)}`);
+});
+router.post('/availability/:id/withdraw', (req, res) => {
+  if (!hasEmail(req, res)) return;
+  proxy(res, `/api/schedule/availability/${encodeURIComponent(req.params.id)}/withdraw?${asParam(req)}`, { method: 'POST', body: JSON.stringify(req.body || {}) });
+});
+
 module.exports = router;

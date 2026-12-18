@@ -47,6 +47,7 @@ input:not([type="checkbox"]):not([type="radio"]):focus, select:focus { outline: 
 .sched-shift.work .sched-time, .sched-shift.work .sched-jobs, .sched-shift.work .sched-who { color: #fff; }
 .sched-shift.work .sched-brk, .sched-shift.work .sched-loc { color: rgba(255,255,255,.85); }
 .sched-leave { font-weight: 600; color: var(--gold, #b45309); }
+.sched-avail { font-weight: 600; color: #1f6b35; }
 .sched-brk, .sched-loc { color: var(--muted); font-size: .82rem; }
 .sched-off { color: var(--muted); font-size: .85rem; }
 .req-row { display: flex; justify-content: space-between; align-items: center; gap: .8rem; border: 1px solid #eadfce; background: #fff; border-radius: 12px; padding: .7rem .9rem; margin-bottom: .6rem; }
