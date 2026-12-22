@@ -41,8 +41,9 @@ jobs:
         uses: android-actions/setup-android@v4
         with:
           # The action's default only installs platform-tools, so add the SDK platform +
-          # build-tools Capacitor 9 targets (API 37 / Android 17, stable since 2026-06).
-          packages: 'platform-tools platforms;android-37 build-tools;37.0.0'
+          # build-tools we compile against. API 36 (Android 16) — the runner's sdkmanager
+          # doesn't offer android-37 yet; see variables.gradle for why 36.
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
 
       - name: Install dependencies
         run: npm ci
