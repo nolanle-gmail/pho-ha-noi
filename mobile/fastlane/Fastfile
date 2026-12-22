@@ -72,8 +72,13 @@ platform :ios do
       build_configurations:  ["Release"]
     )
 
+    # Capacitor 9 uses Swift Package Manager, so `cap add ios` produces only App.xcodeproj
+    # (CocoaPods was what created App.xcworkspace). Build the project directly; fall back to
+    # the workspace if a future Capacitor/CocoaPods setup generates one.
+    build_source = File.exist?(WORKSPACE) ? { workspace: WORKSPACE } : { project: PROJECT }
+
     build_app(
-      workspace:     WORKSPACE,
+      **build_source,
       scheme:        SCHEME,
       configuration: "Release",
       export_method: "app-store",

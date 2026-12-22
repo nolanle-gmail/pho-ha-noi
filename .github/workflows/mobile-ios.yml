@@ -73,35 +73,21 @@ jobs:
 
       - name: Raise iOS deployment target to 16.0 (Capacitor 9 minimum)
         # Capacitor 9 requires an iOS 16.0+ deployment target (and Xcode 27, pinned above).
-        # The cap add ios template may seed a lower value, so set 16.0 explicitly in BOTH the
-        # Xcode project and the Podfile now, before `cap sync` runs pod install, so the pods
-        # build against the same minimum. ios/ is regenerated each build, so do it here.
-        # (This also clears Apple ITMS-90068, which only requires 15.0+.)
+        # Capacitor 9 uses Swift Package Manager, NOT CocoaPods — there is no Podfile and no
+        # Pods project; the deployment target lives only in the Xcode project. Set it here,
+        # before `cap sync ios`, which propagates it into ios/App/CapApp-SPM/Package.swift.
+        # ios/ is regenerated each build. (This also clears Apple ITMS-90068, which wants 15+.)
         run: |
           PBXPROJ=ios/App/App.xcodeproj/project.pbxproj
-          PODFILE=ios/App/Podfile
           sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 16.0;/g' "$PBXPROJ"
-          sed -i '' "s/platform :ios, '[0-9.]*'/platform :ios, '16.0'/" "$PODFILE"
           grep -q "IPHONEOS_DEPLOYMENT_TARGET = 16.0;" "$PBXPROJ" || { echo "::error::deployment target not applied to project.pbxproj (template format changed?)"; exit 1; }
-          grep -q "platform :ios, '16.0'" "$PODFILE" || { echo "::error::deployment target not applied to Podfile (template format changed?)"; exit 1; }
-          echo "iOS deployment target set to 16.0 in project.pbxproj and Podfile."
+          echo "iOS deployment target set to 16.0 in project.pbxproj."
 
-      - name: Sync web assets (runs pod install)
+      - name: Sync web assets + resolve Swift packages
+        # Copies mobile/www into the iOS app and regenerates ios/App/CapApp-SPM/Package.swift
+        # (Capacitor 9 is Swift Package Manager; no pod install). The first xcodebuild after
+        # this compiles Capacitor from source, so the Build step below runs longer than before.
         run: npx cap sync ios
-
-      - name: Raise CocoaPods deployment target to 16.0 (Capacitor 9 / Xcode 27 floor)
-        # Any pod whose podspec pins a target below the app's 16.0 (Capacitor's post_install
-        # assertDeploymentTarget only floors pods at its own minimum, and third-party pods may
-        # pin lower) fails to build on Xcode 27, whose minimum supported target is 15.0 and
-        # which rejects anything under the app's own target. Bump every Pods target below 16.0
-        # up to 16.0 after pod install; nothing re-runs pod install after this, so it sticks.
-        run: |
-          PODS=ios/App/Pods/Pods.xcodeproj/project.pbxproj
-          sed -i '' -E 's/IPHONEOS_DEPLOYMENT_TARGET = (9|1[0-5])\.[0-9]+;/IPHONEOS_DEPLOYMENT_TARGET = 16.0;/g' "$PODS"
-          if grep -nE "IPHONEOS_DEPLOYMENT_TARGET = (9|1[0-5])\.[0-9]+;" "$PODS"; then
-            echo "::error::a Pods target is still below iOS 16.0 after the bump"; exit 1
-          fi
-          echo "All Pods targets set to iOS 16.0+."
 
       - name: Set iOS display name
         # cap add ios seeds the name from capacitor.config appName, but set it
