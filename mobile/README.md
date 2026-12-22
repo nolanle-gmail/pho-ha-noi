@@ -80,6 +80,15 @@ triggered manually from the Actions tab. It generates the iOS project fresh
 cert + profile with `-allowProvisioningUpdates`), and uploads to TestFlight with Fastlane
 (`fastlane/Fastfile`, lane `beta`).
 
+> **Capacitor 9 is required for iOS 27.** iOS 27 enforces the **UIScene** app lifecycle;
+> Capacitor ≤ 8.4 still uses the legacy `UIApplicationDelegate` window lifecycle, so an app
+> built against the iOS 27 SDK **crashes instantly on launch** (before any web content loads)
+> on an iOS 27 device. Capacitor 8.5 adopted UIScene and Capacitor 9 requires **Xcode 27 +
+> an iOS 16.0 deployment target** — which is why `package.json` pins `@capacitor/* ^9`, the
+> workflow builds on the `xcode-27` runner with **Node 24** (the Cap 9 CLI needs Node ≥ 24),
+> and sets the deployment target to **16.0**. Don't downgrade below Capacitor 9 while shipping
+> to iOS 27.
+
 Four GitHub repo secrets are required (Settings → Secrets and variables → Actions):
 
 | Secret | What it is | Where to get it |

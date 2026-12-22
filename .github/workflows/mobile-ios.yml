@@ -53,7 +53,8 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          # Capacitor 9's CLI requires Node >= 24 (engines field); 20 would break cap add/sync.
+          node-version: '24'
 
       - name: Install JS dependencies
         run: npm ci
@@ -65,43 +66,42 @@ jobs:
         # config secret exists (and the plist gets written below). Without the secret the
         # app is built with no Firebase code at all — it launches fine, just no push.
         if: env.IOS_GOOGLE_SERVICE_INFO_B64 != ''
-        run: npm install @capacitor-firebase/messaging@^7.0.0
+        run: npm install @capacitor-firebase/messaging@^9.0.0
 
       - name: Add iOS platform
         run: npx cap add ios
 
-      - name: Raise iOS deployment target to 15.0 (Apple ITMS-90068)
-        # cap add ios seeds the Capacitor 7 template at iOS 14.0. Apple requires a 15.0+
-        # deployment target for uploads starting April 2027. Set it in BOTH the Xcode
-        # project and the Podfile now, before `cap sync` runs pod install, so the pods
+      - name: Raise iOS deployment target to 16.0 (Capacitor 9 minimum)
+        # Capacitor 9 requires an iOS 16.0+ deployment target (and Xcode 27, pinned above).
+        # The cap add ios template may seed a lower value, so set 16.0 explicitly in BOTH the
+        # Xcode project and the Podfile now, before `cap sync` runs pod install, so the pods
         # build against the same minimum. ios/ is regenerated each build, so do it here.
+        # (This also clears Apple ITMS-90068, which only requires 15.0+.)
         run: |
           PBXPROJ=ios/App/App.xcodeproj/project.pbxproj
           PODFILE=ios/App/Podfile
-          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 15.0;/g' "$PBXPROJ"
-          sed -i '' "s/platform :ios, '[0-9.]*'/platform :ios, '15.0'/" "$PODFILE"
-          grep -q "IPHONEOS_DEPLOYMENT_TARGET = 15.0;" "$PBXPROJ" || { echo "::error::deployment target not applied to project.pbxproj (template format changed?)"; exit 1; }
-          grep -q "platform :ios, '15.0'" "$PODFILE" || { echo "::error::deployment target not applied to Podfile (template format changed?)"; exit 1; }
-          echo "iOS deployment target set to 15.0 in project.pbxproj and Podfile."
+          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 16.0;/g' "$PBXPROJ"
+          sed -i '' "s/platform :ios, '[0-9.]*'/platform :ios, '16.0'/" "$PODFILE"
+          grep -q "IPHONEOS_DEPLOYMENT_TARGET = 16.0;" "$PBXPROJ" || { echo "::error::deployment target not applied to project.pbxproj (template format changed?)"; exit 1; }
+          grep -q "platform :ios, '16.0'" "$PODFILE" || { echo "::error::deployment target not applied to Podfile (template format changed?)"; exit 1; }
+          echo "iOS deployment target set to 16.0 in project.pbxproj and Podfile."
 
       - name: Sync web assets (runs pod install)
         run: npx cap sync ios
 
-      - name: Raise CocoaPods deployment target to 15.0 (Xcode 27 floor)
-        # Capacitor's pods pin IPHONEOS_DEPLOYMENT_TARGET=14.0 in their podspecs, and
-        # Capacitor's Podfile post_install (assertDeploymentTarget) only floors them at
-        # 14.0 — NOT the app's 15.0. Xcode 27's minimum supported target is 15.0, so the
-        # generated Pods project fails to build at 14.0 ("supported range is 15.0 to
-        # 27.x"). Bump every Pods target to 15.0 after pod install; nothing re-runs pod
-        # install after this, so it sticks. (Xcode 26 tolerated 14.0, which is why this
-        # only surfaced on the Xcode 27 runner.)
+      - name: Raise CocoaPods deployment target to 16.0 (Capacitor 9 / Xcode 27 floor)
+        # Any pod whose podspec pins a target below the app's 16.0 (Capacitor's post_install
+        # assertDeploymentTarget only floors pods at its own minimum, and third-party pods may
+        # pin lower) fails to build on Xcode 27, whose minimum supported target is 15.0 and
+        # which rejects anything under the app's own target. Bump every Pods target below 16.0
+        # up to 16.0 after pod install; nothing re-runs pod install after this, so it sticks.
         run: |
           PODS=ios/App/Pods/Pods.xcodeproj/project.pbxproj
-          sed -i '' -E 's/IPHONEOS_DEPLOYMENT_TARGET = (9|1[0-4])\.[0-9]+;/IPHONEOS_DEPLOYMENT_TARGET = 15.0;/g' "$PODS"
-          if grep -nE "IPHONEOS_DEPLOYMENT_TARGET = (9|1[0-4])\.[0-9]+;" "$PODS"; then
-            echo "::error::a Pods target is still below iOS 15.0 after the bump"; exit 1
+          sed -i '' -E 's/IPHONEOS_DEPLOYMENT_TARGET = (9|1[0-5])\.[0-9]+;/IPHONEOS_DEPLOYMENT_TARGET = 16.0;/g' "$PODS"
+          if grep -nE "IPHONEOS_DEPLOYMENT_TARGET = (9|1[0-5])\.[0-9]+;" "$PODS"; then
+            echo "::error::a Pods target is still below iOS 16.0 after the bump"; exit 1
           fi
-          echo "All Pods targets set to iOS 15.0+."
+          echo "All Pods targets set to iOS 16.0+."
 
       - name: Set iOS display name
         # cap add ios seeds the name from capacitor.config appName, but set it
