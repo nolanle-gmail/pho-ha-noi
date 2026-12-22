@@ -23,25 +23,25 @@ jobs:
     env:
       ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '20'
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
           cache: gradle
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
-          # Default "tools platform-tools" installs the obsolete `tools` package, which no
-          # longer exists. Install platform-tools + the platform Capacitor 7 targets (API 35).
+          # The action's default only installs platform-tools, so add the SDK platform
+          # Capacitor 7 targets (API 35). (v3's default was the obsolete `tools` package.)
           packages: 'platform-tools platforms;android-35'
 
       - name: Install dependencies
@@ -75,7 +75,7 @@ jobs:
         working-directory: mobile/android
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: phn-staff-debug-apk
           path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
