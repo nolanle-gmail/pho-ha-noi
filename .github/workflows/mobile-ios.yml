@@ -51,10 +51,34 @@ jobs:
       - name: Install JS dependencies
         run: npm ci
 
-      - name: Add iOS platform + sync web assets
+      - name: Add Firebase messaging plugin (ONLY if native push is configured)
+        # The @capacitor-firebase/messaging plugin is NOT a default dependency. Its iOS
+        # load() calls FirebaseApp.configure() at launch, which THROWS and crashes the app
+        # if GoogleService-Info.plist is absent. So we only compile it in when the push
+        # config secret exists (and the plist gets written below). Without the secret the
+        # app is built with no Firebase code at all — it launches fine, just no push.
+        if: env.IOS_GOOGLE_SERVICE_INFO_B64 != ''
+        run: npm install @capacitor-firebase/messaging@^7.0.0
+
+      - name: Add iOS platform
+        run: npx cap add ios
+
+      - name: Raise iOS deployment target to 15.0 (Apple ITMS-90068)
+        # cap add ios seeds the Capacitor 7 template at iOS 14.0. Apple requires a 15.0+
+        # deployment target for uploads starting April 2027. Set it in BOTH the Xcode
+        # project and the Podfile now, before `cap sync` runs pod install, so the pods
+        # build against the same minimum. ios/ is regenerated each build, so do it here.
         run: |
-          npx cap add ios
-          npx cap sync ios
+          PBXPROJ=ios/App/App.xcodeproj/project.pbxproj
+          PODFILE=ios/App/Podfile
+          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 15.0;/g' "$PBXPROJ"
+          sed -i '' "s/platform :ios, '[0-9.]*'/platform :ios, '15.0'/" "$PODFILE"
+          grep -q "IPHONEOS_DEPLOYMENT_TARGET = 15.0;" "$PBXPROJ" || { echo "::error::deployment target not applied to project.pbxproj (template format changed?)"; exit 1; }
+          grep -q "platform :ios, '15.0'" "$PODFILE" || { echo "::error::deployment target not applied to Podfile (template format changed?)"; exit 1; }
+          echo "iOS deployment target set to 15.0 in project.pbxproj and Podfile."
+
+      - name: Sync web assets (runs pod install)
+        run: npx cap sync ios
 
       - name: Set iOS display name
         # cap add ios seeds the name from capacitor.config appName, but set it

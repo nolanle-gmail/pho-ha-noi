@@ -78,6 +78,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Add Firebase messaging plugin (ONLY if native push is configured)
+        # Opt-in: the @capacitor-firebase/messaging plugin is not a default dependency.
+        # Only compile it in when google-services.json will be written below, so a
+        # push-less build carries no Firebase code.
+        if: env.ANDROID_GOOGLE_SERVICES_JSON != ''
+        run: npm install @capacitor-firebase/messaging@^7.0.0
+
       - name: Write google-services.json (enables FCM push, if configured)
         if: env.ANDROID_GOOGLE_SERVICES_JSON != ''
         run: printf '%s' "$ANDROID_GOOGLE_SERVICES_JSON" | base64 --decode > android/app/google-services.json

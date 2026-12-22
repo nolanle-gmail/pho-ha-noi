@@ -152,6 +152,15 @@ it into the console iframe; the console registers it against the signed-in user
 notification relays the incoming-call back into the console, which shows the normal answer
 banner. All best-effort: with nothing configured it's a silent no-op.
 
+> **The FCM plugin is opt-in at build time.** `@capacitor-firebase/messaging` is deliberately
+> NOT a default dependency in `package.json`. Each mobile workflow installs it only when that
+> platform's push config secret is present (`IOS_GOOGLE_SERVICE_INFO_B64` for iOS,
+> `ANDROID_GOOGLE_SERVICES_JSON` for Android), *before* `cap sync`. This is required, not
+> cosmetic: the plugin's iOS `load()` calls `FirebaseApp.configure()` at launch, which
+> **throws and crashes the app on startup** if `GoogleService-Info.plist` isn't bundled. So a
+> build without the secret must carry no Firebase code at all. (Android tolerates the missing
+> config, but it's kept symmetric.)
+
 **To turn it on:**
 
 1. In the **phn-staff** Firebase project, add an **Android app** (`com.phohanoi.staff`) and
