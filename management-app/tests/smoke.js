@@ -1191,6 +1191,17 @@ const check = (name, ok, detail = '') => {
     tmcMB.sweepMissedBreaks();
     const rbFullMissed = _bdb.prepare("SELECT COUNT(*) c FROM missed_breaks WHERE user_id=? AND work_date=?").get(rbFull, rbDate).c;
     check('full no-show (never clocked in) gets NO missed break', rbFullMissed === 0, 'missed=' + rbFullMissed);
+    // (c) Stale pre-fix rows: a missed_breaks row previously recorded against the NO-SHOWED block's break
+    // (as the old sweep did before the attended-shift guard) must be purged by cleanupNoShowMissedBreaks,
+    // while the WORKED block's legit missed break survives. This is what clears already-affected staff.
+    const rbBbreakId = _bdb.prepare("SELECT id FROM shift_breaks WHERE shift_id=?").get(rbB.lastInsertRowid).id;
+    _bdb.prepare("INSERT OR IGNORE INTO missed_breaks (user_id, location_id, work_date, shift_break_id, scheduled_time, time_entry_id) VALUES (?,?,?,?, '19:00', NULL)")
+      .run(rbSplit, loc1, rbDate, rbBbreakId);
+    const rbBefore = _bdb.prepare("SELECT scheduled_time FROM missed_breaks WHERE user_id=? AND work_date=? ORDER BY scheduled_time").all(rbSplit, rbDate).map(r => r.scheduled_time);
+    tmcMB.cleanupNoShowMissedBreaks();
+    const rbAfter = _bdb.prepare("SELECT scheduled_time FROM missed_breaks WHERE user_id=? AND work_date=? ORDER BY scheduled_time").all(rbSplit, rbDate).map(r => r.scheduled_time);
+    check('cleanup: a stale missed break on a no-showed shift is purged (19:00 gone)', rbBefore.includes('19:00') && !rbAfter.includes('19:00'), JSON.stringify({ rbBefore, rbAfter }));
+    check('cleanup: the attended shift’s legit missed break survives (11:00 kept)', rbAfter.length === 1 && rbAfter[0] === '11:00', JSON.stringify(rbAfter));
     // Cleanup the throwaway regression users and their rows.
     for (const uid of [rbSplit, rbFull]) {
       for (const id of _bdb.prepare("SELECT id FROM time_entries WHERE user_id=?").all(uid).map(r => r.id)) _bdb.prepare("DELETE FROM time_entry_breaks WHERE time_entry_id=?").run(id);

@@ -777,6 +777,43 @@ function sweepMissedBreaks() {
   } catch (err) { console.error('missed-break sweep failed:', err.message); }
 }
 
+// Remove missed_breaks rows recorded against a break on a shift the staffer NEVER attended (a no-show
+// block). sweepMissedBreaks only ever INSERTs, so rows written before the attended-shift guard was added
+// (or against a shift later edited so it no longer lines up with any clock-in) linger forever and keep
+// showing up on the Breaks / Shift Detail / Attendance reports — a staffer who didn't show up should have
+// no missed break at all. This re-derives attendance from the same shiftWasAttended() test the sweeps use
+// and deletes any missed_breaks row whose shift block was a no-show. Idempotent, fail-safe (a shift with
+// no clock-in window keeps its row), and cheap: a tiny indexed lookup per row + a cached per-day entries
+// query. Pass sinceDays to scope to recent days (periodic self-heal); omit for a full-history pass (boot).
+function cleanupNoShowMissedBreaks(sinceDays) {
+  try {
+    const where = Number.isFinite(sinceDays) ? `WHERE mb.work_date >= date('now','-${sinceDays | 0} days')` : '';
+    const rows = db.prepare(`
+      SELECT mb.id, mb.user_id, mb.location_id, mb.work_date,
+             s.start_time AS shift_start, s.end_time AS shift_end, l.timezone
+      FROM missed_breaks mb
+      JOIN shift_breaks sb ON sb.id = mb.shift_break_id
+      JOIN shifts s ON s.id = sb.shift_id
+      JOIN locations l ON l.id = mb.location_id
+      ${where}`).all();
+    if (!rows.length) return 0;
+    const entCache = new Map();
+    const dayEntries = (uid, lid, d) => {
+      const k = `${uid}|${lid}|${d}`;
+      if (!entCache.has(k)) entCache.set(k, db.prepare(`SELECT clock_in FROM time_entries WHERE user_id=? AND location_id=? AND work_date=? AND clock_in IS NOT NULL`).all(uid, lid, d));
+      return entCache.get(k);
+    };
+    const del = db.prepare(`DELETE FROM missed_breaks WHERE id=?`);
+    let removed = 0;
+    for (const r of rows) {
+      const tz = r.timezone || DEFAULT_TZ;
+      if (!shiftWasAttended(tz, r.shift_start, r.shift_end, dayEntries(r.user_id, r.location_id, r.work_date))) { del.run(r.id); removed++; }
+    }
+    if (removed) console.log(`cleanupNoShowMissedBreaks: removed ${removed} missed-break row(s) recorded on no-showed shifts`);
+    return removed;
+  } catch (err) { console.error('missed-break no-show cleanup failed:', err.message); return 0; }
+}
+
 // No-shows: a scheduled WORK shift the staffer never worked. Once the shift window has fully
 // elapsed (end + grace) and no clock-in fell within the shift, record a durable no_shows row and
 // message the location's leaders. Hours are never counted for it — there's simply no time_entry, so
@@ -2115,10 +2152,14 @@ module.exports.startBreakSweep = function startBreakSweep() {
   return t;
 };
 module.exports.sweepMissedBreaks = sweepMissedBreaks;   // exported for tests/manual runs
+module.exports.cleanupNoShowMissedBreaks = cleanupNoShowMissedBreaks;   // exported for tests/manual runs
 // Record missed scheduled breaks once a staffer's day is over: at startup, then every 15 min.
+// Also purge any missed-break rows left on no-showed shifts — a full history pass once at boot (clears
+// rows written before the attended-shift guard), then a recent-window pass each cycle to self-heal.
 module.exports.startMissedBreakSweep = function startMissedBreakSweep() {
+  cleanupNoShowMissedBreaks();
   sweepMissedBreaks();
-  const t = setInterval(sweepMissedBreaks, 15 * 60 * 1000);
+  const t = setInterval(() => { sweepMissedBreaks(); cleanupNoShowMissedBreaks(3); }, 15 * 60 * 1000);
   if (t.unref) t.unref();
   return t;
 };
