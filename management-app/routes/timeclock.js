@@ -696,6 +696,25 @@ function sweepBreakReminders() {
 
 // Minutes a scheduled break must be past before a day-over sweep will count it as missed.
 const BREAK_MISS_GRACE_MIN = parseInt(process.env.BREAK_MISS_GRACE_MIN || '', 10) || 15;
+
+// No-show detection windows — shared by BOTH the no-show sweep and the missed-break sweep so a
+// shift that counts as a no-show can never ALSO be counted as a missed break.
+const NO_SHOW_GRACE_MIN = parseInt(process.env.NO_SHOW_GRACE_MIN || '', 10) || 30;
+const NO_SHOW_EARLY_MIN = parseInt(process.env.NO_SHOW_EARLY_MIN || '', 10) || 120;
+// Did any of the day's clock-ins land inside this shift's window (from NO_SHOW_EARLY_MIN before
+// start through the shift end)? This is the exact same "attended" test the no-show sweep uses:
+// if it returns false the shift was a no-show, so its scheduled breaks must NOT be counted missed.
+function shiftWasAttended(tz, shiftStart, shiftEnd, dayEntries) {
+  const sMin = hhmmToMin(shiftStart), eRaw = hhmmToMin(shiftEnd);
+  if (sMin == null || eRaw == null) return true;    // unknown window — don't penalize
+  const eMin = eRaw <= sMin ? eRaw + 1440 : eRaw;    // overnight shift crosses midnight
+  return dayEntries.some(e => {
+    let ci = localMinutesOfDay(tz, new Date(e.clock_in));
+    if (eMin > 1440 && ci < sMin - NO_SHOW_EARLY_MIN) ci += 1440;   // overnight punch
+    return ci >= sMin - NO_SHOW_EARLY_MIN && ci <= eMin;
+  });
+}
+
 // Record MISSED scheduled breaks for performance review. The live Shift Board flags a missed break
 // while the day is in progress, but nothing persisted it. This runs once a staffer's work day is OVER
 // (all their entries clocked out AND the last scheduled shift end has passed, or it's a prior day) and
@@ -706,7 +725,7 @@ function sweepMissedBreaks() {
     const now = new Date();
     // Scheduled break slots on recent work shifts (today + a couple of days back to catch late closes).
     const slots = db.prepare(`
-      SELECT sb.id AS break_id, sb.start_time, s.user_id, s.location_id, s.shift_date, l.timezone
+      SELECT sb.id AS break_id, sb.start_time, s.user_id, s.location_id, s.shift_date, s.start_time AS shift_start, s.end_time AS shift_end, l.timezone
       FROM shift_breaks sb
       JOIN shifts s ON s.id=sb.shift_id AND s.kind='work' AND s.published=1
       JOIN users u ON u.id=s.user_id AND u.is_active=1
@@ -716,7 +735,7 @@ function sweepMissedBreaks() {
     for (const r of slots) {
       const key = `${r.user_id}|${r.location_id}|${r.shift_date}`;
       if (!groups.has(key)) groups.set(key, { user_id: r.user_id, location_id: r.location_id, work_date: r.shift_date, tz: r.timezone || DEFAULT_TZ, slots: [] });
-      groups.get(key).slots.push({ break_id: r.break_id, start: r.start_time });
+      groups.get(key).slots.push({ break_id: r.break_id, start: r.start_time, shift_start: r.shift_start, shift_end: r.shift_end });
     }
     for (const g of groups.values()) {
       // Only finalize a day that's OVER for this person: ≥1 closed entry, 0 open entries.
@@ -735,7 +754,13 @@ function sweepMissedBreaks() {
       if (!dayOver) continue;
       // Slots already past the miss grace (all of them once the day is over). Sorted by time.
       const nowMin = localMinutesOfDay(g.tz, now);
+      // Clock-ins for the day — used to tell which scheduled shifts were actually worked. A shift
+      // the staffer never clocked into is a no-show, so its scheduled breaks are NOT missed breaks;
+      // only count break slots on ATTENDED shifts (fixes the split-shift partial-no-show case where
+      // one block was worked and another was a no-show).
+      const dayEntries = db.prepare(`SELECT clock_in FROM time_entries WHERE user_id=? AND location_id=? AND work_date=? AND clock_in IS NOT NULL`).all(g.user_id, g.location_id, g.work_date);
       const pastSlots = g.slots
+        .filter(s => shiftWasAttended(g.tz, s.shift_start, s.shift_end, dayEntries))
         .filter(s => g.work_date < todayLocal || (nowMin - hhmmToMin(s.start)) > BREAK_MISS_GRACE_MIN)
         .sort((a, b) => hhmmToMin(a.start) - hhmmToMin(b.start));
       if (!pastSlots.length) continue;
@@ -758,8 +783,8 @@ function sweepMissedBreaks() {
 // the timesheet already pays nothing. Grace is measured past the shift END so we only ever flag a
 // shift that was COMPLETELY missed (no false alarms for someone merely running late — that's the
 // separate "late" signal). Idempotent via UNIQUE(user, date, shift_id).
-const NO_SHOW_GRACE_MIN = parseInt(process.env.NO_SHOW_GRACE_MIN || '', 10) || 30;
-const NO_SHOW_EARLY_MIN = parseInt(process.env.NO_SHOW_EARLY_MIN || '', 10) || 120;
+// NO_SHOW_GRACE_MIN / NO_SHOW_EARLY_MIN and shiftWasAttended() are defined above the missed-break
+// sweep and shared with it, so both agree on exactly what counts as an attended shift.
 function sweepNoShows() {
   try {
     const now = new Date();
@@ -782,13 +807,8 @@ function sweepNoShows() {
       if (pastEnd < NO_SHOW_GRACE_MIN) continue;         // shift window not fully over + grace yet
       if (db.prepare(`SELECT 1 FROM no_shows WHERE user_id=? AND work_date=? AND shift_id=?`).get(s.user_id, s.shift_date, s.shift_id)) continue;
       // Did any clock-in that day fall within this shift (from a bit early through the end)?
-      const entries = db.prepare(`SELECT clock_in FROM time_entries WHERE user_id=? AND location_id=? AND work_date=?`).all(s.user_id, s.location_id, s.shift_date);
-      const attended = entries.some(e => {
-        let ci = localMinutesOfDay(tz, new Date(e.clock_in));
-        if (eMin > 1440 && ci < sMin - NO_SHOW_EARLY_MIN) ci += 1440;   // overnight punch
-        return ci >= sMin - NO_SHOW_EARLY_MIN && ci <= eMin;
-      });
-      if (attended) continue;
+      const entries = db.prepare(`SELECT clock_in FROM time_entries WHERE user_id=? AND location_id=? AND work_date=? AND clock_in IS NOT NULL`).all(s.user_id, s.location_id, s.shift_date);
+      if (shiftWasAttended(tz, s.start_time, s.end_time, entries)) continue;   // worked it — not a no-show
       const r = db.prepare(`INSERT OR IGNORE INTO no_shows (user_id, location_id, work_date, shift_id, start_time, end_time, scheduled_minutes) VALUES (?,?,?,?,?,?,?)`)
         .run(s.user_id, s.location_id, s.shift_date, s.shift_id, s.start_time, s.end_time, eMin - sMin);
       if (r.changes) {

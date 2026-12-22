@@ -1161,6 +1161,47 @@ const check = (name, ok, detail = '') => {
     check('break-compliance counts the missed and the long break for the staffer', !!bcMine && bcMine.missed >= 1 && bcMine.long >= 1, JSON.stringify(bcMine || null));
     check('break-compliance lists a missed-break incident with its scheduled time', (bcomp.incidents || []).some(i => i.user_id === bEmp.id && i.type === 'missed' && i.time === '14:00'));
 
+    // ── Regression: a NO-SHOW must never be counted as a missed break ────────────────────────────
+    // Rule: "scheduled to work but didn't show up → no missed break." Covers the full-day no-show AND
+    // the split-shift case (one block worked, another block a no-show the same day/location).
+    const rbDate = (() => { const x = new Date(bToday + 'T12:00:00'); x.setDate(x.getDate() - 1); return x.toISOString().slice(0, 10); })();
+    const mkTmpUser = (nm, sfx) => {
+      _bdb.prepare("DELETE FROM users WHERE name=?").run(nm);
+      return Number(_bdb.prepare("INSERT INTO users (name, role, location_id, is_active, email, password_hash, employee_code) VALUES (?, 'server', ?, 1, ?, 'x', ?)")
+        .run(nm, loc1, 'rb' + sfx + Date.now() + '@x.invalid', 'RB' + sfx + String(Date.now()).slice(-6)).lastInsertRowid);
+    };
+    // (a) Split shift: WORKED 09:00–13:00 (break 11:00, not taken) + NO-SHOW 17:00–21:00 (break 19:00).
+    const rbSplit = mkTmpUser('ZZ Regr Split NoShow', 'S');
+    const rbA = _bdb.prepare("INSERT INTO shifts (user_id, location_id, shift_date, start_time, end_time, kind, published) VALUES (?,?,?,?,?, 'work', 1)").run(rbSplit, loc1, rbDate, '09:00', '13:00');
+    _bdb.prepare("INSERT INTO shift_breaks (shift_id, start_time) VALUES (?, '11:00')").run(rbA.lastInsertRowid);
+    const rbB = _bdb.prepare("INSERT INTO shifts (user_id, location_id, shift_date, start_time, end_time, kind, published) VALUES (?,?,?,?,?, 'work', 1)").run(rbSplit, loc1, rbDate, '17:00', '21:00');
+    _bdb.prepare("INSERT INTO shift_breaks (shift_id, start_time) VALUES (?, '19:00')").run(rbB.lastInsertRowid);
+    // Worked block A only: a completed entry whose clock-in (18:00Z ≈ 10:00 PT) lands inside block A's
+    // window and NOT block B's, no break taken. No entry at all for block B → block B is a no-show.
+    _bdb.prepare("INSERT INTO time_entries (user_id, location_id, work_date, clock_in, clock_out, scheduled_minutes, worked_minutes, late_minutes, opened_by) VALUES (?,?,?,?,?,?,?,?,?)")
+      .run(rbSplit, loc1, rbDate, rbDate + 'T18:00:00.000Z', rbDate + 'T20:00:00.000Z', 240, 240, 0, rbSplit);
+    tmcMB.sweepMissedBreaks();
+    const rbMissed = _bdb.prepare("SELECT scheduled_time FROM missed_breaks WHERE user_id=? AND work_date=? ORDER BY scheduled_time").all(rbSplit, rbDate).map(r => r.scheduled_time);
+    check('split shift: the WORKED block’s untaken break IS counted missed (11:00)', rbMissed.length === 1 && rbMissed[0] === '11:00', JSON.stringify(rbMissed));
+    check('split shift: the NO-SHOWED block’s break is NOT counted missed (no 19:00)', !rbMissed.includes('19:00'), JSON.stringify(rbMissed));
+    // (b) Full-day no-show: scheduled 09:00–17:00 with a 14:00 break, never clocked in → zero missed.
+    const rbFull = mkTmpUser('ZZ Regr Full NoShow', 'F');
+    const rbF = _bdb.prepare("INSERT INTO shifts (user_id, location_id, shift_date, start_time, end_time, kind, published) VALUES (?,?,?,?,?, 'work', 1)").run(rbFull, loc1, rbDate, '09:00', '17:00');
+    _bdb.prepare("INSERT INTO shift_breaks (shift_id, start_time) VALUES (?, '14:00')").run(rbF.lastInsertRowid);
+    tmcMB.sweepMissedBreaks();
+    const rbFullMissed = _bdb.prepare("SELECT COUNT(*) c FROM missed_breaks WHERE user_id=? AND work_date=?").get(rbFull, rbDate).c;
+    check('full no-show (never clocked in) gets NO missed break', rbFullMissed === 0, 'missed=' + rbFullMissed);
+    // Cleanup the throwaway regression users and their rows.
+    for (const uid of [rbSplit, rbFull]) {
+      for (const id of _bdb.prepare("SELECT id FROM time_entries WHERE user_id=?").all(uid).map(r => r.id)) _bdb.prepare("DELETE FROM time_entry_breaks WHERE time_entry_id=?").run(id);
+      _bdb.prepare("DELETE FROM time_entries WHERE user_id=?").run(uid);
+      _bdb.prepare("DELETE FROM missed_breaks WHERE user_id=?").run(uid);
+      _bdb.prepare("DELETE FROM no_shows WHERE user_id=?").run(uid);
+      for (const id of _bdb.prepare("SELECT id FROM shifts WHERE user_id=?").all(uid).map(r => r.id)) _bdb.prepare("DELETE FROM shift_breaks WHERE shift_id=?").run(id);
+      _bdb.prepare("DELETE FROM shifts WHERE user_id=?").run(uid);
+      _bdb.prepare("DELETE FROM users WHERE id=?").run(uid);
+    }
+
     // ── Alerts Log: ops alerts are archived (not flooded to Nha Le), searchable by date/staff/type ──
     {
       const _ldb = require('../db/database');
