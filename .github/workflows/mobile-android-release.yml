@@ -59,7 +59,7 @@ jobs:
         # Only compile it in when google-services.json will be written below, so a
         # push-less build carries no Firebase code.
         if: env.ANDROID_GOOGLE_SERVICES_JSON != ''
-        run: npm install @capacitor-firebase/messaging@^7.0.0
+        run: npm install @capacitor-firebase/messaging@^9.0.0
 
       - name: Write google-services.json (enables FCM push, if configured)
         if: env.ANDROID_GOOGLE_SERVICES_JSON != ''
@@ -67,6 +67,18 @@ jobs:
 
       - name: Sync web assets into the Android project
         run: npx cap sync android
+
+      - name: Patch Cordova-plugins module for Gradle 9 (Cap 9, no Cordova plugins)
+        # See mobile-android.yml: Cap 9 regenerates this gitignored module referencing
+        # cdvPluginPostBuildExtras without defining it for a plugin-less app → Gradle 9 aborts.
+        run: |
+          F=android/capacitor-cordova-android-plugins/build.gradle
+          if [ -f "$F" ] && grep -q 'for (def func : cdvPluginPostBuildExtras)' "$F" && ! grep -q "hasProperty('cdvPluginPostBuildExtras')" "$F"; then
+            perl -0pi -e "s/for \(def func : cdvPluginPostBuildExtras\) \{/if (!project.hasProperty('cdvPluginPostBuildExtras')) { ext.cdvPluginPostBuildExtras = [] }\nfor (def func : cdvPluginPostBuildExtras) {/" "$F"
+            echo "Patched cdvPluginPostBuildExtras guard into $F"
+          else
+            echo "No patch needed for $F"
+          fi
 
       - name: Write upload keystore
         if: env.ANDROID_KEYSTORE_B64 != ''
