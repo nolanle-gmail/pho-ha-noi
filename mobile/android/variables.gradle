@@ -1,11 +1,11 @@
 ext {
     minSdkVersion = 26
-    // Capacitor 9's template defaults these to 37 (Android 17), but the GitHub runner's
-    // sdkmanager can't yet install platforms;android-37. API 36 (Android 16) is available
-    // and is Google Play's current target requirement, so pin to 36. Capacitor reads these
-    // from ext, so this overrides the template default without touching Capacitor's code.
-    compileSdkVersion = 36
-    targetSdkVersion = 36
+    // Capacitor 9's androidx libs (core 1.19.1, core-splashscreen 1.2.0, activity 1.13.0)
+    // are built requiring compilation against API 37, so compileSdk MUST be 37 (an AAR-metadata
+    // check fails at 36). The GitHub runner's preinstalled sdkmanager ships a stale manifest that
+    // doesn't list android-37, so the workflow pulls cmdline-tools `latest` before installing it.
+    compileSdkVersion = 37
+    targetSdkVersion = 37
     androidxActivityVersion = '1.13.0'
     androidxAppCompatVersion = '1.8.0'
     androidxCoordinatorLayoutVersion = '1.3.0'
